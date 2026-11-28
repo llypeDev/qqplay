@@ -510,7 +510,7 @@ def qqplay_token(student):
         <div class="panel-head">
           <h2><span class="panel-title-icon">{% icon "webhook" %}</span>{% translate "News for your server" %}</h2>
         </div>
-        <p class="muted small">{% translate "When a live starts, ends or its recording is ready, QQplay posts it to this address on your server, signed with the secret (the X-QQplay-Signature header)." %}</p>
+        <p class="muted small">{% translate "When a live starts, ends or its recording is ready, and when one of your people completes a video, QQplay posts it to this address on your server, signed with the secret (the X-QQplay-Signature header)." %}</p>
         <form class="form-grid" method="post" action="{% url 'integrations:look' integration.pk %}">
           {% csrf_token %}
           <input type="hidden" name="accent_color" value="{{ integration.accent_color }}">
@@ -598,6 +598,7 @@ curl -X POST {{ api_url }}lives/ \
           <li><code>POST</code> <span class="mono">lives/&lt;id&gt;/end/</span></li>
           <li><code>GET</code> <span class="mono">lives/&lt;id&gt;/attendance/</span></li>
           <li><code>GET</code> <span class="mono">videos/</span></li>
+          <li><code>GET</code> <span class="mono">videos/&lt;id&gt;/progress/</span></li>
           <li><code>POST</code> <span class="mono">students/&lt;id&gt;/block/</span></li>
           <li><code>POST</code> <span class="mono">students/&lt;id&gt;/unblock/</span></li>
           <li><code>DELETE</code> <span class="mono">students/&lt;id&gt;/</span></li>
@@ -615,6 +616,7 @@ curl -X POST {{ api_url }}lives/ \
           <li>{% translate "People marked as moderators (your teachers) wear the Streaming badge (or yours, under Look on your site) and can pin a message, answer questions, mute someone, slow the chat down and hide messages and comments." %}</li>
           <li>{% translate "A live for some classes (its School classes field) shows only to the people whose token lists one of them in groups; its recording too." %}</li>
           <li>{% translate "Each live keeps who watched and for how long: see Attendance in its control room, or ask the API." %}</li>
+          <li>{% blocktranslate %}Each video keeps how much of it each of your people really watched: skipping ahead adds nothing, and at {{ complete_at }}% the video is completed. See Who watched on the video's page in the studio, ask the API, or receive the video.completed news on your server.{% endblocktranslate %}</li>
           <li>{% translate "Messages and reactions are the same as on the live's page here: whoever watches on either side sees them all." %}</li>
         </ul>
       </section>

@@ -38,6 +38,24 @@
   var RESUME_LIMIT = 50;
   var players = [];
   var uid = 0;
+  var hlsLibraryUrl = document.currentScript && document.currentScript.dataset.hlsLib;
+  var hlsLibraryLoad;
+
+  function loadHlsLibrary() {
+    if (!hlsLibraryLoad) {
+      hlsLibraryLoad = new Promise(function (resolve) {
+        var script = document.createElement("script");
+        script.src = hlsLibraryUrl;
+        script.onload = resolve;
+        script.onerror = function () {
+          hlsLibraryLoad = null;
+          resolve();
+        };
+        document.head.appendChild(script);
+      });
+    }
+    return hlsLibraryLoad;
+  }
 
   var reducedMotion = !!(window.matchMedia &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches);
@@ -410,7 +428,8 @@
     this.bindSurface();
     this.setupTracks();
     this.observeSize();
-    this.attachSource();
+    video.hidden = false;
+    var pendingSource = this.attachSource();
     if (!o.live) this.initResume();
 
     // Only now that a working surface exists do the native controls go away.
@@ -425,7 +444,18 @@
     // The source may already have failed while the scripts were loading.
     if (this.engine !== "hls.js" && video.error) this.reportMediaError();
 
-    if (o.autoplay) this.autoplay();
+    if (pendingSource) {
+      this.waitingForSource = true;
+      var self = this;
+      pendingSource.then(function () {
+        self.waitingForSource = false;
+        if (self.destroyed) return;
+        if (self.playOnAttach) self.play();
+        else if (o.autoplay && self.playOnAttach !== false) self.autoplay();
+      });
+    } else if (o.autoplay) {
+      this.autoplay();
+    }
     dispatch(root, "player:ready", { player: this });
   };
 
@@ -714,37 +744,35 @@
     var video = this.video;
     var self = this;
 
-    if (o.src && !video.getAttribute("src") && !video.querySelector("source")) {
-      video.setAttribute("src", o.src);
-    }
+    var canNative = o.hls && video.canPlayType("application/vnd.apple.mpegurl") !== "";
+    var preferNative = canNative && /Apple/i.test(navigator.vendor || "");
 
-    if (o.hls) {
-      var canNative = typeof video.canPlayType === "function" &&
-        video.canPlayType("application/vnd.apple.mpegurl") !== "";
-      var apple = /Apple/i.test(navigator.vendor || "");
+    function selectSource() {
+      if (self.destroyed) return;
       var Hls = window.Hls;
-      var hlsOk = !!(Hls && typeof Hls.isSupported === "function" && Hls.isSupported());
-
-      if (canNative && (apple || !hlsOk)) {
-        this.engine = "native";
-        video.src = o.hls;
-      } else if (hlsOk) {
-        this.engine = "hls.js";
-        this.startHls();
+      if (o.hls && !preferNative && Hls && typeof Hls.isSupported === "function" && Hls.isSupported()) {
+        self.engine = "hls.js";
+        self.startHls();
+        return;
       }
-    }
-
-    if (this.engine === "progressive" && o.start > 0) {
+      if (canNative) {
+        self.engine = "native";
+        video.src = o.hls;
+      } else if (o.src && !video.getAttribute("src") && !video.querySelector("source")) {
+        video.src = o.src;
+      }
+      if (o.start <= 0) return;
       whenMetadata(video, function () {
         var d = self.duration();
         if (!d || o.start < d) video.currentTime = o.start;
       });
-    } else if (this.engine === "native" && o.start > 0) {
-      once(video, "loadedmetadata", function () {
-        var d = self.duration();
-        if (!d || o.start < d) video.currentTime = o.start;
-      });
     }
+
+    if (o.hls && !preferNative && !window.Hls && hlsLibraryUrl &&
+        (window.MediaSource || window.ManagedMediaSource || window.WebKitMediaSource)) {
+      return loadHlsLibrary().then(selectSource);
+    }
+    selectSource();
   };
 
   Player.prototype.startHls = function () {
@@ -752,7 +780,7 @@
     var self = this;
     var video = this.video;
     var live = this.live;
-    var hls = (this.hls = new Hls({
+    var config = {
       enableWorker: true,
       lowLatencyMode: false,
       capLevelToPlayerSize: true,
@@ -762,10 +790,35 @@
       // ten behind instead of drifting further and further away.
       liveSyncDurationCount: 3,
       liveMaxLatencyDurationCount: 10,
-    }));
+    };
+    if (!live) {
+      // Keep at most about a minute ahead, even on low-bitrate renditions.
+      // The byte budget alone can otherwise fetch several minutes of video.
+      config.maxMaxBufferLength = 60;
+      // The master lists the largest rendition first. Until ABR has timed a
+      // download, budget 80% of the reported link or 1.5 Mbps if unknown.
+      var downlink = navigator.connection && navigator.connection.downlink;
+      config.abrEwmaDefaultEstimate = downlink > 0
+        ? Math.min(downlink * 1e6 * 0.8, Hls.DefaultConfig.abrEwmaDefaultEstimateMax)
+        : 1500000;
+    }
+    var hls = (this.hls = new Hls(config));
     var recovered = false;
     var retried = false;
 
+    // A paused VOD needs one playable fragment for its poster frame and
+    // metadata. Leave the rest of the buffer for playback or a seek.
+    if (!live && !this.opts.autoplay && video.preload === "metadata") {
+      var previewBuffered = function (_event, data) {
+        if (data.frag.type !== "main" || data.frag.sn === "initSegment") return;
+        hls.off(Hls.Events.FRAG_BUFFERED, previewBuffered);
+        if (!self.started && !self.live && video.paused && !video.seeking) {
+          self.previewOnly = true;
+          hls.pauseBuffering();
+        }
+      };
+      hls.on(Hls.Events.FRAG_BUFFERED, previewBuffered);
+    }
     hls.on(Hls.Events.MANIFEST_PARSED, function () {
       self.liveConnected();
       self.renderBadge();
@@ -1026,7 +1079,15 @@
     var video = this.video;
     var root = this.root;
 
+    function resumeBuffering() {
+      if (self.previewOnly && self.hls) {
+        self.previewOnly = false;
+        self.hls.resumeBuffering();
+      }
+    }
+
     on(video, "play", function () {
+      resumeBuffering();
       self.started = true;
       root.classList.add("pl-started");
       root.classList.remove("pl-ended", "pl-error-state");
@@ -1052,6 +1113,7 @@
       self.setWaiting(true);
     });
     on(video, "seeking", function () {
+      resumeBuffering();
       self.setWaiting(true);
     });
     ["seeked", "canplay", "canplaythrough", "loadeddata"].forEach(function (type) {
@@ -1100,6 +1162,10 @@
       if (self.engine === "hls.js") return; // hls.js reports and falls back by itself
       if (self.live) {
         self.retryLive();
+        return;
+      }
+      if (self.engine === "native" && self.opts.src) {
+        self.fallbackToProgressive();
         return;
       }
       self.reportMediaError();
@@ -1246,6 +1312,10 @@
   // ------------------------------------------------------------ playback
 
   Player.prototype.play = function () {
+    if (this.waitingForSource) {
+      this.playOnAttach = true;
+      return;
+    }
     this.ensureAudioGraph();
     var promise = this.video.play();
     if (promise && promise.catch) promise.catch(noop);
@@ -1253,6 +1323,7 @@
   };
 
   Player.prototype.pause = function () {
+    this.playOnAttach = false;
     this.video.pause();
   };
 
@@ -1450,7 +1521,7 @@
 
   Player.prototype.loop = function () {
     var self = this;
-    if (this.raf) return;
+    if (!this.canvas || this.raf) return;
     var tick = function () {
       self.raf = 0;
       var video = self.video;
@@ -1458,7 +1529,6 @@
         self.drawViz(true);
         return;
       }
-      self.renderTime();
       self.drawViz(false);
       self.raf = window.requestAnimationFrame(tick);
     };
@@ -2851,7 +2921,11 @@
       } catch (error) {
         // A broken enhancement must never take the native player down with it.
         var video = root.querySelector("video");
-        if (video) video.setAttribute("controls", "");
+        if (video) {
+          video.hidden = false;
+          if (!video.getAttribute("src") && root.dataset.src) video.src = root.dataset.src;
+          video.setAttribute("controls", "");
+        }
         if (window.console && console.error) console.error("AkonPlayer:", error);
       }
     }

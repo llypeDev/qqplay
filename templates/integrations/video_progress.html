@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% load static akon i18n %}
+
+{% block title %}{% translate "Who watched" %} — {{ media.title }} — {{ PORTAL_NAME }}{% endblock %}
+
+{% block content %}
+  <header class="page-head">
+    <div>
+      <span class="eyebrow">{% icon "users" "icon-xs" %}<a href="{% url 'core:media_edit' media.uid %}">{{ media.title }}</a></span>
+      <h1>{% translate "Who watched" %}</h1>
+      <p class="lede">{% blocktranslate %}The people of your school's site who played this video, with how much of it each one really watched. Skipping ahead adds nothing, and the same part watched twice counts once. At {{ complete_at }}% the video is completed.{% endblocktranslate %}</p>
+    </div>
+    <div class="btn-group">
+      <a class="btn" href="{% url 'core:media_edit' media.uid %}">{% icon "pencil" "icon-sm" %}{% translate "Edit media" %}</a>
+      {% if rows %}<a class="btn btn-primary" href="?format=csv">{% icon "file-down" "icon-sm" %}{% translate "Download CSV" %}</a>{% endif %}
+    </div>
+  </header>
+
+  <div class="stats">
+    <div class="stat"><div class="stat-label">{% icon "users" %}{% translate "People" %}</div><div class="stat-value">{{ people }}</div><div class="stat-note">{% translate "signed in through a site" %}</div></div>
+    <div class="stat"><div class="stat-label">{% icon "check" %}{% translate "Completed" %}</div><div class="stat-value">{{ completed }}</div><div class="stat-note">{% blocktranslate %}watched {{ complete_at }}% or more{% endblocktranslate %}</div></div>
+    <div class="stat"><div class="stat-label">{% icon "activity" %}{% translate "Average" %}</div><div class="stat-value">{{ average }}%</div><div class="stat-note">{% translate "of the video, each" %}</div></div>
+  </div>
+
+  <section class="panel panel-flush mt-3">
+    {% if rows %}
+      <div class="table-wrap">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>{% translate "Name" %}</th>
+              <th>{% translate "Site" %}</th>
+              <th>{% translate "Started at" %}</th>
+              <th>{% translate "Last seen at" %}</th>
+              <th class="num">{% translate "Watched" %}</th>
+              <th class="num">%</th>
+              <th>{% translate "Completed at" %}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in rows %}
+              <tr>
+                <td><strong>{{ row.name }}</strong></td>
+                <td class="muted">{{ row.site }} <span class="mono">· {{ row.site_id|truncatechars:24 }}</span></td>
+                <td class="muted nowrap"><time datetime="{{ row.first_seen|date:'c' }}" data-local>{{ row.first_seen|date:"SHORT_DATETIME_FORMAT" }}</time></td>
+                <td class="muted nowrap"><time datetime="{{ row.last_seen|date:'c' }}" data-local>{{ row.last_seen|date:"SHORT_DATETIME_FORMAT" }}</time></td>
+                <td class="num">{{ row.watched }} <span class="muted">/ {{ media.duration_label }}</span></td>
+                <td class="num">{{ row.percent|floatformat:0 }}</td>
+                <td class="nowrap">{% if row.completed_at %}<time datetime="{{ row.completed_at|date:'c' }}" data-local>{{ row.completed_at|date:"SHORT_DATETIME_FORMAT" }}</time>{% else %}<span class="muted">—</span>{% endif %}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="empty-state">
+        <div class="empty-icon">{% icon "users" %}</div>
+        <h3>{% translate "Nobody yet" %}</h3>
+        <p>{% if measured %}{% translate "The list fills in as the people your school's site signs in play this video there." %}{% else %}{% translate "Only a video or an audio that is ready, with a known length, is counted." %}{% endif %}</p>
+      </div>
+    {% endif %}
+  </section>
+{% endblock %}
+
+{# The dates in the visitor's own time zone, as on the attendance page. #}
+{% block scripts %}<script src="{% static 'js/live.js' %}"></script>{% endblock %}

@@ -4,6 +4,10 @@ The same arrangement as the lives (sessions.py): the frame signs the person in
 through the site and sends the session in a header. A private video of the
 integration's owner opens to the site's people, a live's recording to the
 classes the live was for; the site's teachers moderate the comments.
+
+While it plays, the frame also says what the person watched (``progress``
+here, the rules in progress.py): that is how a school knows who completed a
+video.
 """
 from __future__ import annotations
 
@@ -24,6 +28,7 @@ from apps.media import access
 from apps.media.models import Comment, Media
 from apps.rbac import permissions as policy
 
+from . import progress as watching
 from . import sessions
 
 #: Longest comment a frame takes.
@@ -91,6 +96,61 @@ def info(request, uid: str):
     person was signed in (a private one)."""
     media = media_for(request, uid)
     return JsonResponse(play_info(media))
+
+
+def _watched(row, media: Media, **more) -> dict:
+    return {**watching.as_data(row, media), "complete_at": watching.COMPLETE_PERCENT, **more}
+
+
+def progress(request, uid: str):
+    """What the person signed in watched of the video.
+
+    GET   where they are: {"seconds", "duration", "percent", "position",
+          "completed", "completed_at", "complete_at"}
+    POST  a notice from the player, {"position": 61.2, "from": 51.2,
+          "to": 61.2}: the stretch it played since its last notice and where
+          it is now ("from" and "to" left out: only where it is). The answer
+          is the same as GET's, with "credited" (the seconds this notice
+          added) and "completed_now" (true in the one answer that completes).
+
+    Only a person of the video's own integration has a record: a visitor,
+    or someone from another creator's site, gets 403 and nothing is kept.
+    """
+    media = media_for(request, uid)
+    embed = getattr(request, "embed", None)
+    identity = embed.identity if embed is not None else None
+    if identity is None:
+        return JsonResponse({"detail": _("Sign in to have what you watch counted."), "code": "signin"}, status=403)
+    if request.method == "GET":
+        return JsonResponse(_watched(watching.find(identity, media), media))
+    if request.method != "POST":
+        return JsonResponse({"detail": _("Not allowed.")}, status=405)
+    if not watching.tracks(media):
+        return JsonResponse({"detail": _("This media has no length to measure."), "code": "untracked"}, status=409)
+    if len(request.body) > watching.MAX_BODY:
+        return JsonResponse({"detail": _("That is too much for one notice."), "code": "bad"}, status=413)
+    key = f"embed:progress:{identity.user_id}"
+    cache.add(key, 0, timeout=60)
+    try:
+        sent = cache.incr(key)
+    except ValueError:
+        sent = 1
+    if sent > watching.REPORTS_A_MINUTE:
+        response = JsonResponse({"detail": _("Too many notices: wait a little."), "code": "rate"}, status=429)
+        response["Retry-After"] = "10"
+        return response
+    try:
+        data = json.loads(request.body or b"{}")
+    except ValueError:
+        data = None
+    try:
+        start, end, position = watching.read(data)
+        outcome = watching.report(identity, media, start, end, position)
+    except watching.ProgressError as error:
+        return JsonResponse({"detail": str(error), "code": error.code}, status=400)
+    return JsonResponse(_watched(
+        outcome.progress, media, credited=outcome.credited, completed_now=outcome.completed_now,
+    ))
 
 
 def _threads(request, media: Media) -> dict:

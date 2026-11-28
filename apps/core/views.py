@@ -485,6 +485,7 @@ def embed(request, uid: str):
                                        have signed in
         ?theme=dark|light
     """
+    from apps.integrations import progress
     from apps.integrations.models import Integration
 
     media = Media.objects.select_related("owner").prefetch_related("subtitles", "chapters").filter(uid=uid).first()
@@ -523,6 +524,10 @@ def embed(request, uid: str):
         "layout": layout,
         "theme": theme,
         "integration": integration,
+        # How often the player says what was watched, and how much at a time.
+        "progress_every": progress.REPORT_EVERY,
+        "progress_span": int(progress.MAX_SPAN),
+        "progress_rate": int(progress.MAX_RATE),
         "autoplay": _flag(request.GET.get("autoplay"), False),
         "controls": _flag(request.GET.get("controls"), True),
         "show_title": _flag(request.GET.get("title"), False),

@@ -15,7 +15,7 @@ from django.urls import reverse
 from apps.live.models import Live
 from apps.media.models import Media
 
-from . import lti, sessions
+from . import identities, lti, sessions
 from .models import ExternalIdentity, Integration, LtiPlatform
 from .tests import SITE, IntegrationTestCase, make_user
 
@@ -138,6 +138,8 @@ class LaunchTests(Base):
         self.assertEqual((identity.name, identity.groups, identity.is_moderator), ("Ana Souza", ["fis-101", "c-55"], False))
         self.assertEqual(identity.integration, self.integration)
         self.assertTrue(identity.external_id.startswith(f"lti:{self.platform.pk}:"))
+        # The frame is told who this is by a key of its own, as with a token.
+        self.assertEqual(handed["user"]["id"], identities.person_key(identity))
         # The frame is the school's, chat and all, and they can write in it.
         self.assertContains(response, f'data-school="{self.integration.key}"')
         sent = self.api("live_chat", session=handed["session"], method="post", data={"body": "Oi"})

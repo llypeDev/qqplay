@@ -440,7 +440,7 @@
     video.setAttribute("playsinline", "");
     video.setAttribute("preload", "metadata");
     if (play.poster) video.setAttribute("poster", play.poster);
-    if (play.src) video.setAttribute("src", play.src);
+    if (play.src && (!play.hls || !window.AkonPlayer)) video.setAttribute("src", play.src);
     box.appendChild(video);
     this.slot.textContent = "";
     this.slot.appendChild(box);

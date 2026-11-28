@@ -5007,13 +5007,13 @@ msgstr "Avisos para o seu servidor"
 
 #: templates/integrations/detail.html:513
 msgid ""
-"When a live starts, ends or its recording is ready, QQplay posts it to this "
-"address on your server, signed with the secret (the X-QQplay-Signature "
-"header)."
+"When a live starts, ends or its recording is ready, and when one of your "
+"people completes a video, QQplay posts it to this address on your server, "
+"signed with the secret (the X-QQplay-Signature header)."
 msgstr ""
-"Quando uma live começa, termina ou fica com a gravação pronta, o QQplay "
-"envia o aviso para este endereço no seu servidor, assinado com o segredo (o "
-"cabeçalho X-QQplay-Signature)."
+"Quando uma live começa, termina ou fica com a gravação pronta, e quando uma "
+"pessoa sua conclui um vídeo, o QQplay envia o aviso para este endereço no "
+"seu servidor, assinado com o segredo (o cabeçalho X-QQplay-Signature)."
 
 #: templates/integrations/detail.html:521
 msgid "Webhook address"
@@ -5978,6 +5978,131 @@ msgstr ""
 #: templates/live/watch.html:55
 msgid "Live stream"
 msgstr "Transmissão ao vivo"
+
+#: apps/integrations/models.py
+msgid "person"
+msgstr "pessoa"
+
+#: apps/integrations/models.py
+msgid "stretches watched"
+msgstr "trechos assistidos"
+
+#: apps/integrations/models.py
+msgid "last position"
+msgstr "última posição"
+
+#: apps/integrations/models.py
+msgid "completed at"
+msgstr "concluído em"
+
+#: apps/integrations/models.py
+msgid "video progress"
+msgstr "progresso do vídeo"
+
+#: apps/integrations/media_api.py
+msgid "Sign in to have what you watch counted."
+msgstr "Entre para que o que você assistir seja contado."
+
+#: apps/integrations/media_api.py
+msgid "This media has no length to measure."
+msgstr "Esta mídia não tem duração para medir."
+
+#: apps/integrations/media_api.py
+msgid "That is too much for one notice."
+msgstr "Isso é demais para um aviso só."
+
+#: apps/integrations/media_api.py
+msgid "Too many notices: wait a little."
+msgstr "Avisos demais: espere um pouco."
+
+#: apps/integrations/api.py
+msgid "No such video."
+msgstr "Esse vídeo não existe."
+
+#: apps/integrations/views.py templates/integrations/video_progress.html
+msgid "Started at"
+msgstr "Começou em"
+
+#: apps/integrations/views.py
+msgid "Seconds watched"
+msgstr "Segundos assistidos"
+
+#: apps/integrations/views.py
+msgid "Percent watched"
+msgstr "Percentual assistido"
+
+#: apps/integrations/views.py templates/integrations/video_progress.html
+msgid "Completed at"
+msgstr "Concluiu em"
+
+#: templates/core/media_edit.html templates/integrations/video_progress.html
+msgid "Who watched"
+msgstr "Quem assistiu"
+
+#: templates/integrations/video_progress.html
+#, python-format
+msgid ""
+"The people of your school's site who played this video, with how much of it "
+"each one really watched. Skipping ahead adds nothing, and the same part "
+"watched twice counts once. At %(complete_at)s%% the video is completed."
+msgstr ""
+"As pessoas do site da sua escola que tocaram este vídeo, com quanto dele "
+"cada uma assistiu de verdade. Pular para a frente não soma nada, e o mesmo "
+"trecho visto duas vezes conta uma vez só. Com %(complete_at)s%% o vídeo está"
+" concluído."
+
+#: templates/integrations/video_progress.html
+msgid "signed in through a site"
+msgstr "que entraram por um site"
+
+#: templates/integrations/video_progress.html
+msgid "Completed"
+msgstr "Concluíram"
+
+#: templates/integrations/video_progress.html
+#, python-format
+msgid "watched %(complete_at)s%% or more"
+msgstr "assistiram a %(complete_at)s%% ou mais"
+
+#: templates/integrations/video_progress.html
+msgid "of the video, each"
+msgstr "do vídeo, cada pessoa"
+
+#: templates/integrations/video_progress.html
+msgid "Watched"
+msgstr "Assistido"
+
+#: templates/integrations/video_progress.html
+msgid ""
+"The list fills in as the people your school's site signs in play this video "
+"there."
+msgstr ""
+"A lista se preenche conforme as pessoas que entram pelo site da sua escola "
+"tocam este vídeo lá."
+
+#: templates/integrations/video_progress.html
+msgid ""
+"Only a video or an audio that is ready, with a known length, is counted."
+msgstr ""
+"Só é contado um vídeo ou um áudio que esteja pronto e tenha duração "
+"conhecida."
+
+#: templates/integrations/detail.html
+#, python-format
+msgid ""
+"Each video keeps how much of it each of your people really watched: skipping"
+" ahead adds nothing, and at %(complete_at)s%% the video is completed. See "
+"Who watched on the video's page in the studio, ask the API, or receive the "
+"video.completed news on your server."
+msgstr ""
+"Cada vídeo guarda quanto dele cada pessoa sua assistiu de verdade: pular "
+"para a frente não soma nada, e com %(complete_at)s%% o vídeo está concluído."
+" Veja Quem assistiu na página do vídeo no estúdio, pergunte à API ou receba "
+"o aviso video.completed no seu servidor."
+
+#: apps/integrations/models.py
+msgid "paced until"
+msgstr "ritmo contado até"
 
 #~ msgid "reaction revision"
 #~ msgstr "revisão das reações"

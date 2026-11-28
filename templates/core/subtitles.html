@@ -25,9 +25,7 @@
              {% if media.hls_url %}data-hls="{{ media.hls_url }}"{% endif %}
              data-kind="{{ media.kind }}"
              {% if media.poster %}data-poster="{{ media.poster.url }}"{% endif %}>
-          <video class="player-media" controls playsinline preload="metadata" {% if media.poster %}poster="{{ media.poster.url }}"{% endif %} src="{{ media.file.url }}">
-            <track kind="subtitles" srclang="{{ subtitle.language }}" label="{{ subtitle.display_label }}" src="{% url 'core:subtitle_vtt' media.uid subtitle.language %}" default>
-          </video>
+          {% include 'core/_player_video.html' with controls=True subtitles=None default_track=subtitle %}
         </div>
       {% endif %}
       <section class="panel">
@@ -92,6 +90,5 @@
 {% endblock %}
 
 {% block scripts %}
-  <script src="{% static 'vendor/hls.min.js' %}"></script>
-  <script src="{% static 'js/player.js' %}"></script>
+  <script src="{% static 'js/player.js' %}" data-hls-lib="{% static 'vendor/hls.min.js' %}"></script>
 {% endblock %}

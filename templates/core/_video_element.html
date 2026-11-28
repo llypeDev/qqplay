@@ -1,0 +1,14 @@
+<video class="player-media" playsinline preload="metadata"
+       {% if controls %}controls{% endif %} {% if autoplay %}autoplay muted{% endif %}
+       {% if media.poster %}poster="{{ media.poster.url }}"{% endif %}
+       {% if start %}data-start="{{ start }}"{% endif %}
+       {% if deferred %}hidden{% else %}src="{{ media.file.url }}"{% endif %}>
+  {% for track in subtitles %}
+    <track kind="subtitles" srclang="{{ track.language }}" label="{{ track.display_label }}"
+           src="{% url 'core:subtitle_vtt' media.uid track.language %}">
+  {% endfor %}
+  {% if default_track %}
+    <track kind="subtitles" srclang="{{ default_track.language }}" label="{{ default_track.display_label }}"
+           src="{% url 'core:subtitle_vtt' media.uid default_track.language %}" default>
+  {% endif %}
+</video>

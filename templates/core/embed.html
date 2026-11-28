@@ -6,6 +6,8 @@
   <meta name="robots" content="noindex">
   <title>{% if not awaiting %}{{ media.title }} — {% endif %}{{ PORTAL_NAME }}</title>
   <link rel="icon" href="{% static 'brand/favicon.svg' %}" type="image/svg+xml">
+  <link rel="preload" as="script" href="{% url 'javascript-catalog' %}{% if frame_lang %}?lang={{ frame_lang }}{% endif %}">
+  <link rel="preload" as="script" href="{% static 'js/player.js' %}">
   <link rel="stylesheet" href="{% static 'css/fonts.css' %}">
   {% if layout != "player" %}<link rel="stylesheet" href="{% static 'css/app.css' %}">{% endif %}
   <link rel="stylesheet" href="{% static 'css/player.css' %}">
@@ -105,6 +107,7 @@
        {% if integration %}data-school="{{ integration.key }}" data-session-url="{% url 'integrations:session' %}"{% if integration.email_login %} data-login-start-url="{% url 'integrations:login_start' %}" data-login-verify-url="{% url 'integrations:login_verify' %}"{% endif %}{% if integration.declared_login %} data-login-declared-url="{% url 'integrations:login_declared' %}"{% endif %}{% endif %}
        {% if awaiting %}data-awaiting data-info-url="{% url 'integrations:media_info' media.uid %}"{% endif %}
        data-comments-url="{% url 'integrations:media_comments' media.uid %}"
+       {% if integration %}data-media-uid="{{ media.uid }}" data-progress-url="{% url 'integrations:media_progress' media.uid %}" data-progress-every="{{ progress_every }}" data-progress-span="{{ progress_span }}" data-progress-rate="{{ progress_rate }}"{% endif %}
        data-hide-url="{% url 'integrations:media_comment_hide' media.uid '00000000-0000-0000-0000-000000000000' %}"
        data-staff-label="{% if integration.staff_label %}{{ integration.staff_label }}{% else %}{% translate 'Streaming' %}{% endif %}"
        data-sprite="{% static 'icons/sprite.svg' %}"
@@ -139,16 +142,7 @@
                {% if autoplay %}data-autoplay="1"{% endif %}
                {% if not controls %}data-controls="0"{% endif %}
                {% if not integration.hide_branding %}data-brand-url="{{ page_url }}" data-brand-label="{{ PORTAL_NAME }}"{% endif %}>
-            <video class="player-media" {% if controls %}controls{% endif %} preload="metadata" playsinline
-                   {% if autoplay %}autoplay muted{% endif %}
-                   {% if media.poster %}poster="{{ media.poster.url }}"{% endif %}
-                   src="{{ media.file.url }}"
-                   {% if start %}data-start="{{ start }}"{% endif %}>
-              {% for subtitle in subtitles %}
-                <track kind="subtitles" srclang="{{ subtitle.language }}" label="{{ subtitle.display_label }}"
-                       src="{% url 'core:subtitle_vtt' media.uid subtitle.language %}">
-              {% endfor %}
-            </video>
+            {% include 'core/_player_video.html' %}
           </div>
         {% else %}
           <div class="missing"><p>{% translate "This media is not available for embedding." %}{% if not integration.hide_branding %}<br><a href="{{ page_url }}" target="_blank" rel="noopener">{% blocktranslate %}Open it on {{ PORTAL_NAME }}{% endblocktranslate %}</a>{% endif %}</p></div>
@@ -179,9 +173,10 @@
   </div>
 
   <script src="{% url 'javascript-catalog' %}{% if frame_lang %}?lang={{ frame_lang }}{% endif %}"></script>
-  <script src="{% static 'vendor/hls.min.js' %}"></script>
-  <script src="{% static 'js/player.js' %}"></script>
+  <script src="{% static 'js/player.js' %}" data-hls-lib="{% static 'vendor/hls.min.js' %}"></script>
   {% if integration.email_login or integration.declared_login %}<script src="{% static 'js/embed-login.js' %}"></script>{% endif %}
+  {# What the school's people watch is counted (apps.integrations.progress). #}
+  {% if integration %}<script src="{% static 'js/embed-progress.js' %}"></script>{% endif %}
   {% if layout != "player" or integration %}<script src="{% static 'js/embed-comments.js' %}"></script>{% endif %}
 </body>
 </html>

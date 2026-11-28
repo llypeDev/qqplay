@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import ExternalIdentity, Integration
+from .models import ExternalIdentity, Integration, VideoProgress
 
 
 class IdentityInline(admin.TabularInline):
@@ -35,6 +35,21 @@ class ExternalIdentityAdmin(admin.ModelAdmin):
     search_fields = ["name", "external_id", "email"]
     readonly_fields = ["integration", "external_id", "user", "name", "email", "picture_url",
                        "is_moderator", "created_at", "last_seen_at"]
+
+    def has_add_permission(self, request):
+        return False
+
+
+@admin.register(VideoProgress)
+class VideoProgressAdmin(admin.ModelAdmin):
+    """What each person watched of each video: to look at, not to edit (the
+    count is the server's, see progress.py)."""
+
+    list_display = ["identity", "media", "seconds", "duration", "completed_at", "last_seen"]
+    list_filter = ["identity__integration", ("completed_at", admin.EmptyFieldListFilter)]
+    search_fields = ["identity__name", "identity__external_id", "media__title", "media__uid"]
+    readonly_fields = ["identity", "media", "ranges", "seconds", "position", "duration", "completed_at",
+                       "first_seen", "last_seen", "paced_until"]
 
     def has_add_permission(self, request):
         return False

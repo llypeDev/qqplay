@@ -12,7 +12,10 @@
       <h1>{% translate "Edit media" %}</h1>
       <p class="lede">{{ media.title }} <span class="badge badge-{{ media.state }}">{% icon media.state|state_icon %}{{ media.get_state_display }}</span>{% if not is_owner %} <span class="badge badge-role">{% translate "Editing as curator" %}</span>{% endif %}</p>
     </div>
-    <a class="btn" href="{% url 'core:media' media.uid %}">{% icon "eye" "icon-sm" %}{% translate "View page" %}</a>
+    <div class="btn-group">
+      {% if sees_students and media.kind == "video" or sees_students and media.kind == "audio" %}<a class="btn" href="{% url 'integrations:video_progress' media.uid %}">{% icon "users" "icon-sm" %}{% translate "Who watched" %}</a>{% endif %}
+      <a class="btn" href="{% url 'core:media' media.uid %}">{% icon "eye" "icon-sm" %}{% translate "View page" %}</a>
+    </div>
   </header>
 
   <div class="split">
@@ -119,7 +122,7 @@
                {% if media.hls_url %}data-hls="{{ media.hls_url }}"{% endif %}
                data-kind="{{ media.kind }}"
                {% if media.poster %}data-poster="{{ media.poster.url }}"{% endif %}>
-            <video class="player-media" controls playsinline preload="metadata" {% if media.poster %}poster="{{ media.poster.url }}"{% endif %} src="{{ media.file.url }}"></video>
+            {% include 'core/_player_video.html' with controls=True subtitles=None %}
           </div>
           <p class="field-help mt-1">{% translate "Pause where a chapter begins, then use “Add chapter at the playhead”." %}</p>
         </section>
@@ -178,6 +181,5 @@
 {% endblock %}
 
 {% block scripts %}
-  <script src="{% static 'vendor/hls.min.js' %}"></script>
-  <script src="{% static 'js/player.js' %}"></script>
+  <script src="{% static 'js/player.js' %}" data-hls-lib="{% static 'vendor/hls.min.js' %}"></script>
 {% endblock %}

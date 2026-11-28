@@ -1,4 +1,5 @@
-"""News for a school's server: a live started, ended, its recording is ready.
+"""News for a school's server: a live started, ended, its recording is ready,
+a student completed a video.
 
 Each item is a JSON POST to the integration's webhook address, signed with
 its secret like GitHub's webhooks, so the server can tell it comes from here:
@@ -11,6 +12,14 @@ its secret like GitHub's webhooks, so the server can tell it comes from here:
 
 The same news about the same live goes out once. A failed delivery is tried
 again a few times, further and further apart.
+
+A video someone watched to the end (progress.py) is told the same way, once
+per person and video, to the integration that person came through:
+
+    {"event": "video.completed", "sent_at": "...", "student": "<their id on
+     the site>", "video": {"id", "title", "duration", "url"},
+     "progress": {"seconds", "duration", "percent", "position", "completed",
+     "completed_at"}}
 """
 from __future__ import annotations
 
@@ -25,7 +34,7 @@ from django.utils import timezone
 
 from .models import Integration, WebhookDelivery
 
-EVENTS = ("live.started", "live.ended", "recording.ready", "test")
+EVENTS = ("live.started", "live.ended", "recording.ready", "video.completed", "test")
 
 
 def signature(body: bytes, secret: str) -> str:
@@ -82,6 +91,62 @@ def notify(live, event: str) -> list[WebhookDelivery]:
     return deliveries
 
 
+def video_data(media) -> dict:
+    return {
+        "id": media.uid,
+        "title": media.title,
+        "duration": round(float(media.duration_seconds or 0), 1),
+        "url": settings.SITE_URL + reverse("core:media", args=[media.uid]),
+    }
+
+
+def notify_completed(record) -> WebhookDelivery | None:
+    """Queue the news that a person completed a video (a VideoProgress whose
+    ``completed_at`` was just set), for the integration they came through.
+    Once per person and video, whatever calls this twice."""
+    from . import progress
+    from .tasks import deliver_webhook
+
+    identity = record.identity
+    integration = identity.integration
+    if not integration.is_active or not integration.webhook_url:
+        return None
+    media = record.media
+    payload = {
+        "event": "video.completed",
+        "sent_at": timezone.now().isoformat(),
+        "student": identity.external_id,
+        "video": video_data(media),
+        "progress": progress.as_data(record, media),
+    }
+    try:
+        with transaction.atomic():
+            delivery = WebhookDelivery.objects.create(
+                integration=integration, event="video.completed",
+                subject=completed_subject(media.uid, identity.pk), url=integration.webhook_url, payload=payload,
+            )
+    except IntegrityError:  # told already
+        return None
+    transaction.on_commit(lambda: deliver_webhook.delay(delivery.pk))
+    return delivery
+
+
+def completed_subject(media_uid: str, identity_id) -> str:
+    """What a video.completed delivery is about: the video and the person.
+    A video's id has no colon in it, so the person is all there is after it."""
+    return f"{media_uid}:{identity_id}"
+
+
+def forget_person(identity) -> int:
+    """Take away the news kept about a person who is being forgotten: each
+    video.completed delivery names them and says what they watched, and the
+    page could send it again."""
+    return WebhookDelivery.objects.filter(
+        integration_id=identity.integration_id, event="video.completed",
+        subject__endswith=completed_subject("", identity.pk),
+    ).delete()[0]
+
+
 def send_test(integration) -> WebhookDelivery:
     from .tasks import deliver_webhook
 
@@ -97,10 +162,22 @@ def send_test(integration) -> WebhookDelivery:
     return delivery
 
 
+def _person_deleted(sender, instance, **kwargs):
+    forget_person(instance)
+
+
 def connect() -> None:
     """Listen to the lives (apps.live.signals); called when the app is ready."""
+    from django.db.models.signals import post_delete
+
     from apps.live import signals
 
+    from .models import ExternalIdentity
+
+    # However a person goes (forgotten on the integration's page, deleted in
+    # the Admin, or their account deleted and they with it), the news kept
+    # about them goes too.
+    post_delete.connect(_person_deleted, sender=ExternalIdentity, dispatch_uid="integrations.person_deleted")
     signals.live_started.connect(_started, dispatch_uid="integrations.live_started")
     signals.live_ended.connect(_ended, dispatch_uid="integrations.live_ended")
     signals.recording_ready.connect(_recording, dispatch_uid="integrations.recording_ready")
