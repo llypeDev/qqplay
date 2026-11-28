@@ -1,16 +1,17 @@
 # Integração com escolas: o que falta
 
 Este documento registra o que ainda não foi feito na integração do QQplay com
-sistemas de escola: a **fase 6**, que não começou, e as **pendências** que
-ficaram das fases já entregues. Ele descreve o estado do código em 16 de
-novembro de 2026, depois do
+sistemas de escola: o que resta da **fase 6** (as partes 6.4 a 6.6) e as
+**pendências** que ficaram das fases já entregues. Ele descreve o estado do
+código em 28 de novembro de 2026, com as partes 6.1 a 6.3 feitas na branch
+`fase-6-conclusao`, sobre o
 [llypeDev/qqplay#22](https://github.com/llypeDev/qqplay/pull/22).
 
 O que já funciona está no [README](../README.md#integração-com-a-sua-escola).
 
 ## Onde estamos
 
-O plano tem seis fases. Cinco estão no ar.
+O plano tem seis fases. Cinco estão no ar, e o núcleo da sexta está feito.
 
 | Fase | Entrega | Situação |
 | --- | --- | --- |
@@ -19,7 +20,7 @@ O plano tem seis fases. Cinco estão no ar.
 | 3 | Escola sem servidor próprio: matrículas, código por e-mail, link da aula, webhooks de compra | feita ([#20](https://github.com/llypeDev/qqplay/pull/20)) |
 | 4 | Moodle, Canvas e outros LMS, por LTI 1.3 | feita ([#21](https://github.com/llypeDev/qqplay/pull/21)) |
 | 5 | Plugin de WordPress e oEmbed | feita ([#22](https://github.com/llypeDev/qqplay/pull/22)) |
-| 6 | Conclusão de aula | **pendente** |
+| 6 | Conclusão de aula | **parcial**: registro, avisos à página e webhook feitos (6.1 a 6.3); LMS, WordPress e SCORM **pendentes** (6.4 a 6.6) |
 
 Das nove formas de integrar levantadas na pesquisa, sete estão prontas. Duas
 não:
@@ -34,14 +35,15 @@ não:
 
 ### O problema
 
-Hoje o QQplay sabe quem assistiu a uma **live** e por quantos minutos (a
-presença, no estúdio e na API). Para **vídeos gravados** não há registro
-nenhum, e a página da escola não é avisada de nada do que acontece no player.
-Na prática:
+Até a fase 5, o QQplay sabia quem assistiu a uma **live** e por quantos
+minutos (a presença, no estúdio e na API), mas para **vídeos gravados** não
+havia registro nenhum, e a página da escola não era avisada de nada do que
+acontecia no player. Na prática:
 
-- a escola não consegue marcar uma aula como concluída sozinha;
-- um LMS não recebe nota nem conclusão;
-- não há como saber, depois, quem viu qual vídeo.
+- a escola não conseguia marcar uma aula como concluída sozinha
+  (**resolvido** pelas partes 6.1 a 6.3);
+- não havia como saber, depois, quem viu qual vídeo (**resolvido** pela 6.1);
+- um LMS não recebe nota nem conclusão (**continua assim**: é a 6.4).
 
 ### O que a fase entrega
 
@@ -51,6 +53,15 @@ núcleo e fazem sentido juntas. Os tamanhos são estimativa minha, não medida.
 #### 6.1 Registro do que cada aluno assistiu
 
 *Tamanho: médio. Tudo o mais depende disto.*
+
+> **Feita.** Modelo `VideoProgress` (migração `0006_video_progress`) e as
+> regras em `apps/integrations/progress.py`; o player avisa por
+> `POST /embed/api/media/<id>/progress/` (`static/js/embed-progress.js`); a
+> lista está em *Quem assistiu*, na edição do vídeo
+> (`/studio/videos/<id>/progress/`, com CSV), e em
+> `GET /api/integrations/v1/videos/<id>/progress/`. O registro é apagado em
+> `identities.erase`. O uso está descrito no
+> [README](../README.md#conclusão-de-vídeo). Abaixo, o plano como foi escrito.
 
 - **O que é:** para cada pessoa e vídeo, quanto ela assistiu, até onde chegou
   e se concluiu.
@@ -68,6 +79,15 @@ núcleo e fazem sentido juntas. Os tamanhos são estimativa minha, não medida.
 
 *Tamanho: pequeno.*
 
+> **Feita.** O quadro do vídeo manda `qqplay:progress` e `qqplay:completed`
+> à página, e o script os repassa como eventos no elemento. O formato das
+> mensagens para quem usa iframe puro está no
+> [README](../README.md#conclusão-de-vídeo), com o aviso de que evento de
+> navegador não é prova. As duas mensagens vão só para a página que entregou o
+> token do aluno (a origem de quem enviou o `postMessage`, ou a do pai quando o
+> token veio no endereço); sem origem conhecida (token pelo LMS), vão para `*`,
+> como as demais mensagens do quadro.
+
 - **O que é:** o elemento da aula recebe eventos novos do script de
   incorporação: progresso e conclusão do vídeo. Hoje ele recebe só
   `qqplay:signed-in`, `qqplay:signed-out`, `qqplay:status` e `qqplay:error`.
@@ -82,6 +102,10 @@ núcleo e fazem sentido juntas. Os tamanhos são estimativa minha, não medida.
 
 *Tamanho: pequeno, depois da 6.1.*
 
+> **Feita** para vídeos: evento `video.completed`, uma vez por aluno e vídeo,
+> para a integração pela qual o aluno entrou. Não há aviso de presença
+> mínima em live: ficou decidido que live não vira aula concluída.
+
 - **O que é:** o servidor da escola é avisado quando um aluno conclui um
   vídeo, e possivelmente quando cumpre a presença mínima em uma live.
 - **Como fazer:** acrescentar os eventos aos que já existem (`live.started`,
@@ -90,7 +114,7 @@ núcleo e fazem sentido juntas. Os tamanhos são estimativa minha, não medida.
 
 #### 6.4 Nota e conclusão para o LMS (LTI)
 
-*Tamanho: médio.*
+*Tamanho: médio. **Pendente.***
 
 - **O que é:** o Moodle ou o Canvas recebe a conclusão da atividade no diário
   de notas (serviço AGS do LTI). Opcionalmente, o portal lê a lista de alunos
@@ -104,7 +128,7 @@ núcleo e fazem sentido juntas. Os tamanhos são estimativa minha, não medida.
 
 #### 6.5 Concluir a aula no WordPress
 
-*Tamanho: médio. Depende de cada plugin de curso.*
+*Tamanho: médio. Depende de cada plugin de curso. **Pendente.***
 
 - **O que é:** quando o aluno conclui o vídeo, a aula do LearnDash, do Tutor
   LMS ou do LifterLMS é marcada como concluída.
@@ -115,7 +139,7 @@ núcleo e fazem sentido juntas. Os tamanhos são estimativa minha, não medida.
 
 #### 6.6 Pacote SCORM ou cmi5 (só sob demanda)
 
-*Tamanho: médio. Não recomendo fazer sem um cliente pedindo.*
+*Tamanho: médio. Não recomendo fazer sem um cliente pedindo. **Pendente.***
 
 - **O que é:** um arquivo pequeno, gerado pelo portal para um vídeo, que um
   LMS corporativo importa. Ele abre o player e repassa tempo e conclusão ao
@@ -126,17 +150,28 @@ núcleo e fazem sentido juntas. Os tamanhos são estimativa minha, não medida.
 
 ### Decisões que são suas
 
-Antes de começar a fase, estas escolhas mudam o que é construído:
+Quatro das cinco escolhas foram feitas antes das partes 6.1 a 6.3:
 
-1. **O que é "concluir" um vídeo?** Uma porcentagem assistida (90%, por
-   exemplo), chegar ao fim, ou um valor que cada escola escolhe.
-2. **Pular conta?** Se só o tempo realmente assistido vale, o aluno que
-   arrasta a barra até o fim não conclui. É mais justo e um pouco mais
-   trabalhoso.
-3. **Live conta como aula concluída?** Se sim, com quantos minutos de
-   presença.
+1. **O que é "concluir" um vídeo?** **Decidido:** ter assistido de verdade a
+   pelo menos 90% da duração. O limiar fica em um lugar só
+   (`COMPLETE_PERCENT`, em `apps/integrations/progress.py`), sem tela para
+   mudá-lo.
+2. **Pular conta?** **Decidido: não.** Só vale o tempo realmente reproduzido,
+   em trechos distintos (união de intervalos), e o servidor só credita o que
+   cabe no tempo do próprio relógio, em ritmo acumulado: a soma creditada
+   nunca passa de `relógio × 2 + 1,5 s`, com a folga dada uma vez, não a cada
+   aviso. Um relógio adiantado (outro processo, ou uma data errada gravada)
+   segura o crédito por no máximo **15 s de relógio** (`MAX_SPAN ÷ MAX_RATE`),
+   e não por um dia: o ponto de partida do ritmo nunca passa de `agora + 15 s`.
+   A hora de cada aviso é lida depois da trava do registro, para que um aviso
+   que esperou a vez não seja julgado por um relógio mais velho que o do aviso
+   anterior, já gravado.
+3. **Live conta como aula concluída?** **Decidido: não.** A presença de live
+   continua como está.
 4. **O que vai para o LMS:** concluído ou não, ou uma porcentagem.
-5. **Por quanto tempo guardar** o registro de quem assistiu.
+   **Em aberto**: é da parte 6.4.
+5. **Por quanto tempo guardar** o registro de quem assistiu. **Decidido:**
+   enquanto a pessoa existir; é apagado junto com ela.
 
 ## Pendências das fases entregues
 
@@ -149,6 +184,20 @@ de fora de propósito.
 | --- | --- | --- |
 | Testes de navegador só no Chromium | Safari e Firefox tratam quadros de outros sites de forma mais restrita. O desenho não depende de cookies de terceiros, mas isso não foi visto rodando neles | Instalar o Firefox e o WebKit do Playwright e rodar `tools/e2e/integration.mjs` neles (o roteiro hoje abre sempre o Chromium) |
 | Stack de produção em Docker não rodada desde antes da fase 1 | As fases 1 a 5 só rodaram no servidor de desenvolvimento. Caddy, PostgreSQL, Redis e o serviço `events` não viram este código | Subir `docker-compose.prod.yml` na máquina e rodar o teste de integração contra ele (o README explica como) |
+
+### Fase 6, partes 6.1 a 6.3 (conclusão de vídeo)
+
+| Pendência | Por que importa | Como fechar |
+| --- | --- | --- |
+| Não rodou em PostgreSQL | Dois avisos simultâneos do mesmo aluno são tratados com `select_for_update`, que o SQLite dos testes ignora (ele já escreve um de cada vez). A trava e a unicidade estão cobertas por testes, a disputa de verdade não | Subir a stack de produção e mandar avisos em paralelo para o mesmo aluno e vídeo |
+| Webhook `video.completed` sem uma entrega real | Os testes trocam a rede por um dublê, e o teste de navegador não tem um endereço `https` público para receber | Apontar a integração para um endereço de teste e concluir um vídeo |
+| Só no Chromium, só no player do quadro | O aviso ao sair da página usa `fetch` com `keepalive`; Safari e Firefox não foram vistos. Em um celular que suspende a aba, o último trecho (até 10 s) pode não chegar | Rodar `tools/e2e/integration.mjs` nos outros navegadores |
+| Gravação tocada dentro do quadro da live não conta | Quando a live termina, a gravação toca no mesmo quadro, com o chat: isso não gera registro de vídeo | Incorporar a gravação como vídeo (`data-qqplay-video`), ou estender o registro ao quadro da live se a escola pedir |
+| Vídeo visto no portal, fora da integração, não conta | Só há registro para pessoa conectada pela escola, no quadro com `school=` | Decidir se contas do portal também devem ter registro |
+| Fila de trechos a 2× | Depois de uma queda de rede, o player reenvia os trechos espaçados para o servidor aceitá-los inteiros. A 1× a fila se esvazia sozinha; a 2× não sobra ritmo, e o que ficou para trás só é creditado quando o vídeo para ou desacelera (ou se perde, se a aba fecha antes) | Aceitar, ou deixar o servidor creditar atrasados com outro limite |
+| Entregas de webhook de um vídeo apagado | Apagar a **pessoa** apaga as entregas `video.completed` dela. Apagar o **vídeo** apaga o registro, mas as entregas daquele vídeo ficam até a integração ser excluída | Apagar as entregas junto com o vídeo, se for o caso |
+| Professores também geram registro | Quem entra como moderador é uma pessoa da integração como as outras, e aparece na lista e na API | Filtrar por papel se a escola pedir |
+| CSV de presença da live sem proteção contra fórmulas | O CSV novo de *Quem assistiu* neutraliza nomes que começam com `=`, `+`, `-` ou `@`; o de presença, mais antigo, não | Aplicar o mesmo tratamento em `apps/live/views.py` |
 
 ### Fases 1 e 2 (embed)
 
@@ -173,7 +222,7 @@ de fora de propósito.
 | --- | --- | --- |
 | Só o Moodle 5 foi testado | Canvas, Blackboard, Brightspace, Schoology, Sakai e Open edX seguem o mesmo padrão, mas cada um tem particularidades. O Moodle real já mostrou uma (o domínio com porta) | Testar no Canvas, que tem imagem Docker pública, e nos demais conforme houver cliente |
 | LMS em outro domínio | No teste, o Moodle e o portal estavam na mesma máquina. A entrada vinda de outro domínio não foi exercitada com um LMS real | Testar com o LMS e o portal em domínios diferentes, com HTTPS |
-| Notas e lista de alunos (AGS e NRPS) | Não existem. É a parte 6.4 | Fase 6 |
+| Notas e lista de alunos (AGS e NRPS) | Não existem. É a parte 6.4, que agora tem de onde tirar a conclusão (6.1) | Fase 6, parte 6.4 |
 
 ### Fase 5 (WordPress e oEmbed)
 
@@ -205,7 +254,8 @@ Três limites vêm de fora e nenhuma fase resolve:
 1. **Safari, Firefox e a stack de produção.** São testes, não código novo, e
    dizem se o que já foi entregue aguenta o uso real. Faria antes de
    construir mais.
-2. **Fase 6, partes 6.1 a 6.3.** O núcleo: registro, avisos e webhooks.
+2. ~~**Fase 6, partes 6.1 a 6.3.** O núcleo: registro, avisos e webhooks.~~
+   Feitas.
 3. **Partes 6.4 e 6.5**, conforme as escolas atendidas usem LMS ou WordPress.
 4. **Webhooks de compra com entregas reais**, conforme houver conta em cada
    plataforma.

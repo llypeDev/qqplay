@@ -12,6 +12,7 @@ import hashlib
 from django.db import IntegrityError, transaction
 from django.db.models import F
 from django.utils import timezone
+from django.utils.crypto import salted_hmac
 
 from apps.rbac.roles import Role
 from apps.users.models import User
@@ -84,6 +85,17 @@ def sync(person: Person) -> ExternalIdentity:
     return identity
 
 
+def person_key(identity: ExternalIdentity) -> str:
+    """What a frame is given to tell one person from another (two people may
+    have the same name, and a frame is not reloaded when the site signs
+    someone else in): the same for the same person every time, another for
+    anyone else, and nothing can be read out of it, neither their id on the
+    site nor the order they came in."""
+    return salted_hmac(
+        "qqplay.integrations.person", f"{identity.integration_id}:{identity.pk}", algorithm="sha256",
+    ).hexdigest()[:20]
+
+
 def find(integration, external_id: str) -> ExternalIdentity | None:
     return (
         ExternalIdentity.objects.select_related("user")
@@ -117,10 +129,15 @@ def erase(identity: ExternalIdentity, keep_messages: bool = False) -> None:
     """Forget a person (the right of deletion of the LGPD/GDPR): their name,
     address and picture go. With ``keep_messages`` their messages stay in the
     chats under "Removed person"; otherwise they go too, with their reactions
-    and attendance. A later sign-in from the site makes a new, empty account.
+    and attendance. What they watched of each video goes either way: it says
+    nothing without the person. A later sign-in from the site makes a new,
+    empty account.
     """
+    from . import progress  # it imports the models, as this module does
+
     user = identity.user
     with transaction.atomic():
+        progress.erase(identity)
         identity.delete()
         _forget(user, keep_messages)
 

@@ -14,6 +14,7 @@ owner, on the owner's lives and videos and on the integration's people only.
     POST   /api/integrations/v1/lives/<id>/end/           end it
     GET    /api/integrations/v1/lives/<id>/attendance/    who watched, how long
     GET    /api/integrations/v1/videos/                   the videos ready to show
+    GET    /api/integrations/v1/videos/<id>/progress/     who watched, how much
     POST   /api/integrations/v1/students/<id>/block/      and .../unblock/
     DELETE /api/integrations/v1/students/<id>/            forget (?keep_messages=1)
 """
@@ -35,6 +36,7 @@ from apps.live.models import Live, parse_groups
 from apps.media.models import Media
 
 from . import enrolments, identities, tokens
+from . import progress as watching
 from .webhooks import live_data
 
 VISIBILITIES = {choice for choice, _label in Media.Visibility.choices}
@@ -61,6 +63,17 @@ def server_api(view):
         return response
 
     return wrapper
+
+
+def _page(request, total: int, size: int) -> int:
+    """The page a request asks for (?page=), from 1 to the one after the last:
+    a number past any page there is gets an empty answer, not an error."""
+    try:
+        page = int(request.GET.get("page", 1))
+    except (TypeError, ValueError):
+        page = 1
+    pages = -(-total // size)
+    return min(max(1, page), pages + 1)
 
 
 def _body(request) -> dict:
@@ -235,6 +248,54 @@ def videos(request, integration):
     ]})
 
 
+#: Students in one answer about a video's progress.
+PROGRESS_PAGE = 200
+
+
+@server_api
+def video_progress(request, integration, uid: str):
+    """Who watched a video, how much of it, and who completed it: only the
+    people who came through this integration.
+
+    GET ?student=<their id on the site>   one student (an empty list if they
+                                          never played it)
+        ?completed=1                      only who completed it (0: who did not)
+        ?page=2                           200 at a time, most watched first
+    """
+    if request.method != "GET":
+        return _error(_("Not allowed."), 405)
+    media = Media.objects.filter(owner_id=integration.owner_id, uid=uid).first()
+    if media is None:
+        return _error(_("No such video."), 404)
+    found = watching.people(media, integration)
+    student_id = request.GET.get("student")
+    if student_id is not None:
+        found = found.filter(identity__external_id=student_id[:200])
+    completed = request.GET.get("completed")
+    if completed in ("0", "1"):
+        found = found.filter(completed_at__isnull=completed == "0")
+    total = found.count()
+    page = _page(request, total, PROGRESS_PAGE)
+    rows = found[(page - 1) * PROGRESS_PAGE: page * PROGRESS_PAGE]
+    return JsonResponse({
+        "video": media.uid,
+        "duration": round(float(media.duration_seconds or 0), 1),
+        "complete_at": watching.COMPLETE_PERCENT,
+        "total": total,
+        "page": page,
+        "progress": [
+            {
+                "student": row.identity.external_id,
+                "name": row.identity.name,
+                **watching.as_data(row, media),
+                "started_at": row.first_seen.isoformat(),
+                "last_seen_at": row.last_seen.isoformat(),
+            }
+            for row in rows
+        ],
+    })
+
+
 @server_api
 def student(request, integration, external_id: str, action: str = ""):
     identity = identities.find(integration, external_id)
@@ -292,11 +353,8 @@ def enrolment_list(request, integration):
         search = (request.GET.get("q") or "").strip()[:80]
         if search:
             found = found.filter(Q(email__icontains=search) | Q(name__icontains=search))
-        try:
-            page = max(1, int(request.GET.get("page", 1)))
-        except (TypeError, ValueError):
-            page = 1
         total = found.count()
+        page = _page(request, total, 200)
         rows = found[(page - 1) * 200: page * 200]
         return JsonResponse({"total": total, "page": page, "enrolments": [_enrolment_out(row) for row in rows]})
     if request.method != "POST":

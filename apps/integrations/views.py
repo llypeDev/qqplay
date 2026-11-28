@@ -27,9 +27,11 @@ from django.views.decorators.http import require_POST
 from apps.core.embedding import missing as embed_missing
 from apps.core.templatetags.akon import avatar
 from apps.live.models import Live
+from apps.media.models import Media
 from apps.rbac import permissions as policy
 
 from . import diagnostics, enrolments, hooks, identities, login, lti, sessions, tokens, webhooks, wordpress
+from . import progress as watching
 from .models import Enrolment, Integration, LtiPlatform, WebhookDelivery, new_hook_secret, normalize_origin
 
 #: Sign-ins one address may attempt per minute.
@@ -139,6 +141,7 @@ def _signed_in(integration, identity, said="", *, secret_version="", method="tok
             "session": sessions.issue(identity, secret_version, method, lifetime),
             "expires_in": lifetime,
             "user": {
+                "id": identities.person_key(identity),
                 "name": identity.user.get_short_name(),
                 "avatar": str(avatar(identity.user, "sm")),
                 "moderator": identity.is_moderator,
@@ -452,6 +455,7 @@ def studio_detail(request, pk):
             "origin": _origin_of(request),
             "sdk_url": request.build_absolute_uri(reverse("integrations:sdk")),
             "api_url": request.build_absolute_uri(reverse("integrations:api_lives")).removesuffix("lives/"),
+            "complete_at": watching.COMPLETE_PERCENT,
         },
     )
 
@@ -618,6 +622,74 @@ def webhook_resend(request, pk, delivery_id):
         deliver_webhook.delay(delivery.pk)
         messages.success(request, _("Sent again. Its result shows in the list in a few seconds."))
     return redirect(f"{reverse('integrations:detail', args=[integration.pk])}#webhooks")
+
+
+def _cell(value) -> str:
+    """Text for a spreadsheet: a name a person chose must not be read as a
+    formula by the program that opens the file."""
+    text = str(value or "")
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+def _clock(seconds: float) -> str:
+    total = int(seconds or 0)
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+@login_required
+def video_progress(request, uid: str):
+    """Who watched a video, how much of it, and who completed it: the people
+    of the school sites it shows on. ``?format=csv`` for a spreadsheet."""
+    media = get_object_or_404(Media.objects.select_related("owner"), uid=uid)
+    if not watching.readable_by(request.user, media):
+        raise Http404("media not found")
+    rows = [
+        {
+            "name": row.identity.name or row.identity.external_id,
+            "site": row.identity.integration.name,
+            "site_id": row.identity.external_id,
+            "first_seen": row.first_seen,
+            "last_seen": row.last_seen,
+            "seconds": row.seconds,
+            "watched": _clock(row.seconds),
+            "percent": row.percent,
+            "completed_at": row.completed_at,
+        }
+        for row in watching.people(media)
+    ]
+    if request.GET.get("format") == "csv":
+        import csv
+
+        from django.http import HttpResponse
+
+        response = HttpResponse(content_type="text/csv; charset=utf-8")
+        response["Content-Disposition"] = f'attachment; filename="progress-{media.uid}.csv"'
+        response.write("\ufeff")  # so spreadsheet programs read the accents right
+        writer = csv.writer(response)
+        writer.writerow([
+            _("Name"), _("Site"), _("Id on the site"), _("Started at"), _("Last seen at"),
+            _("Seconds watched"), _("Percent watched"), _("Completed at"),
+        ])
+        for row in rows:
+            writer.writerow([
+                _cell(row["name"]), _cell(row["site"]), _cell(row["site_id"]),
+                timezone.localtime(row["first_seen"]).strftime("%Y-%m-%d %H:%M"),
+                timezone.localtime(row["last_seen"]).strftime("%Y-%m-%d %H:%M"),
+                int(row["seconds"]), str(row["percent"]).replace(".", ","),
+                timezone.localtime(row["completed_at"]).strftime("%Y-%m-%d %H:%M") if row["completed_at"] else "",
+            ])
+        return response
+    return render(request, "integrations/video_progress.html", {
+        "media": media,
+        "rows": rows,
+        "people": len(rows),
+        "completed": sum(1 for row in rows if row["completed_at"]),
+        "average": round(sum(row["percent"] for row in rows) / len(rows)) if rows else 0,
+        "complete_at": watching.COMPLETE_PERCENT,
+        "measured": watching.tracks(media),
+    })
 
 
 def room(request, key: str, uid: str, kind: str = "live"):

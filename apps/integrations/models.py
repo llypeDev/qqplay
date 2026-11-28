@@ -14,6 +14,10 @@ with no QQplay account to create and no password to remember.
     A person of that site, by the id the site gave them, and the QQplay
     account their messages and reactions are kept under. That account has no
     password: the only way in is through the site.
+``VideoProgress``
+    What one of those people watched of a video of the library: the stretches
+    really played, and whether that was enough to call it completed (see
+    ``progress.py``).
 """
 import hashlib
 import re
@@ -97,8 +101,8 @@ class Integration(models.Model):
     #: on pages from these sites.
     origins = models.TextField(blank=True, verbose_name=_("allowed sites"))
     is_active = models.BooleanField(default=True, verbose_name=_("active"))
-    #: Where QQplay posts the lives' news (live started, ended, recording
-    #: ready), signed with the secret (see webhooks.py).
+    #: Where QQplay posts its news (live started, ended, recording ready,
+    #: video completed), signed with the secret (see webhooks.py).
     webhook_url = models.URLField(max_length=500, blank=True, verbose_name=_("webhook address"))
     # How the frames look on the site.
     accent_color = models.CharField(max_length=7, blank=True, verbose_name=_("accent colour"))
@@ -269,6 +273,65 @@ class ExternalIdentity(models.Model):
         always does."""
         mine = set(self.groups or [])
         return not groups or EVERY_CLASS in mine or bool(set(groups) & mine)
+
+
+class VideoProgress(models.Model):
+    """How much of a video a person of a site really watched (progress.py)."""
+
+    # Neither has an index of its own: the constraint below starts with the
+    # person, and both indexes with the video.
+    identity = models.ForeignKey(
+        ExternalIdentity, on_delete=models.CASCADE, related_name="video_progress", db_index=False,
+        verbose_name=_("person"),
+    )
+    media = models.ForeignKey(
+        "media.Media", on_delete=models.CASCADE, related_name="progress", db_index=False,
+        verbose_name=_("media item"),
+    )
+    #: The stretches played, as [start, end] pairs in seconds, in order and
+    #: never overlapping: watching the same minute twice counts once.
+    ranges = models.JSONField(default=list, blank=True, verbose_name=_("stretches watched"))
+    #: Their total length.
+    seconds = models.FloatField(default=0, verbose_name=_("seconds watched"))
+    position = models.FloatField(default=0, verbose_name=_("last position"))
+    #: The video's length when the last notice came: what the share is of.
+    duration = models.FloatField(default=0, verbose_name=_("duration in seconds"))
+    #: Set once, when what was watched first reached the share that completes.
+    completed_at = models.DateTimeField(null=True, blank=True, verbose_name=_("completed at"))
+    first_seen = models.DateTimeField(default=timezone.now, verbose_name=_("started at"))
+    #: When the player last said something.
+    last_seen = models.DateTimeField(default=timezone.now, verbose_name=_("last seen at"))
+    #: The moment on the server's clock up to which what was counted is paid
+    #: for: a new stretch is worth what the clock has run past it, and moves
+    #: it forward (progress.py). It is what keeps many notices in a hurry
+    #: from being worth more than one.
+    paced_until = models.DateTimeField(null=True, blank=True, editable=False, verbose_name=_("paced until"))
+
+    class Meta:
+        verbose_name = _("video progress")
+        verbose_name_plural = _("video progress")
+        ordering = ["-seconds"]
+        constraints = [
+            models.UniqueConstraint(fields=["identity", "media"], name="one_progress_per_person_per_video")
+        ]
+        indexes = [
+            models.Index(fields=["media", "-seconds"], name="progress_by_video"),
+            models.Index(fields=["media", "completed_at"], name="progress_completed"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.identity} ({self.media}): {self.seconds:.0f}s"
+
+    @property
+    def percent(self) -> float:
+        """The share of the video watched, 0 to 100."""
+        if self.duration <= 0:
+            return 0.0
+        return round(min(100.0, self.seconds / self.duration * 100), 1)
+
+    @property
+    def completed(self) -> bool:
+        return self.completed_at is not None
 
 
 class WebhookDelivery(models.Model):

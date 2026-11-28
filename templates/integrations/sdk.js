@@ -42,6 +42,19 @@
  *   qqplay:error       {message, code}    code: token, origin, blocked, rate,
  *                                         network, or frame when the frame
  *                                         itself could not be shown
+ * and, for a video (data-qqplay-video) watched by someone signed in:
+ *   qqplay:progress    {video, position, seconds, duration, percent, completed}
+ *                                         every few seconds while it plays:
+ *                                         where the player is, and how much
+ *                                         of the video was really watched
+ *                                         (jumping ahead adds nothing)
+ *   qqplay:completed   {video, seconds, duration, percent, completed_at}
+ *                                         once, when QQplay's server says the
+ *                                         video is completed (also for
+ *                                         someone who completed it before)
+ * These two are for your page to show. A browser's events can be forged by
+ * whoever is using it: to give a certificate or a grade, trust the
+ * video.completed webhook or the API on your server, not them.
  */
 (function () {
   "use strict";
@@ -326,6 +339,23 @@
       emit(widget, "qqplay:status", { status: data.status || "" });
     } else if (data.type === "qqplay:error") {
       emit(widget, "qqplay:error", { message: data.message || "", code: data.code || "" });
+    } else if (data.type === "qqplay:progress") {
+      emit(widget, "qqplay:progress", {
+        video: String(data.video || ""),
+        position: Number(data.position) || 0,
+        seconds: Number(data.seconds) || 0,
+        duration: Number(data.duration) || 0,
+        percent: Number(data.percent) || 0,
+        completed: data.completed === true,
+      });
+    } else if (data.type === "qqplay:completed") {
+      emit(widget, "qqplay:completed", {
+        video: String(data.video || ""),
+        seconds: Number(data.seconds) || 0,
+        duration: Number(data.duration) || 0,
+        percent: Number(data.percent) || 0,
+        completed_at: typeof data.completed_at === "string" ? data.completed_at : "",
+      });
     }
   });
 
@@ -353,7 +383,7 @@
 
   var api = {
     origin: ORIGIN,
-    version: 2,
+    version: 3,
     mount: function (el, options) {
       if (!el || find(el)) return find(el);
       var widget = new Widget(el, options || fromAttributes(el));

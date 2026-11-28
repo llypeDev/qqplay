@@ -134,9 +134,14 @@ async function main() {
   const ladder = await page.evaluate(() => window.AkonPlayer.players[0].levels().map((l) => l.height));
   expect(ladder.includes(720) && ladder.includes(480), `HLS ladder loaded (${ladder.join("/")}p)`);
   expect(!(await page.locator(".player video").getAttribute("controls") !== null), "custom controls replaced the native ones");
+  await page.waitForFunction(() => {
+    const player = window.AkonPlayer.players[0];
+    return player.previewOnly && player.video.readyState >= 2;
+  });
   await page.click(".pl-bigplay");
   await page.waitForFunction(() => document.querySelector(".player video").currentTime > 1, null, { timeout: 20_000 });
   ok("video plays");
+  expect(!(await page.evaluate(() => window.AkonPlayer.players[0].previewOnly)), "play resumes HLS buffering");
   await page.click(".pl-gear");
   await page.locator(".pl-menu .pl-mi", { hasText: "Qualidade" }).click();
   // Exact label: "Auto (480p)" also contains the text while auto picks that rung.
@@ -256,7 +261,15 @@ async function main() {
   expect(page.url().endsWith("/studio/") && await page.locator(".row-title", { hasText: "E2E still" }).count() === 0, "media deleted from the edit page");
 
   // ------------------------------------------------------------ embed
+  const embedRequests = [];
+  const recordRequest = (request) => embedRequests.push(request.url());
+  page.on("request", recordRequest);
   await page.goto(`${BASE}/embed/${uid}/?controls=0&title=1`);
+  await page.waitForFunction(() => window.AkonPlayer?.players[0]?.levels().length > 0);
+  const originalUrl = await page.locator("[data-player]").evaluate((root) =>
+    new URL(root.dataset.src, document.baseURI).href);
+  page.off("request", recordRequest);
+  expect(!embedRequests.includes(originalUrl), "adaptive embed starts without requesting the original file");
   expect(await page.locator(".embed-title").isVisible(), "embed shows the optional title");
   expect(await page.locator(".player[data-controls='0'] .pl-controls:visible").count() === 0, "embed honours controls=0");
 

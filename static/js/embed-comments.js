@@ -6,7 +6,8 @@
  * header. Then the person comments and replies under the site's name and
  * picture, optionally at the moment of the video they are watching, and the
  * site's teachers can hide comments. A private video waits for the sign-in
- * before it plays.
+ * before it plays. What the person signed in watches is counted
+ * (embed-progress.js), so the school knows who completed the video.
  */
 (function () {
   "use strict";
@@ -42,6 +43,20 @@
     if (window.parent && window.parent !== window) window.parent.postMessage(message, "*");
   }
 
+  /* The page the person signed in through: the origin that sent their token
+     (or the parent's, from the address or the referrer). What they watched is
+     told to that page alone. Nothing is known when the token came with an LMS
+     (data-handoff) or the frame has no parent origin to name; then, as for
+     every other message, the target is "*". */
+  var hostOrigin = "";
+  function knowHost(origin) {
+    if (/^https?:\/\/[^/]+$/.test(String(origin || ""))) hostOrigin = origin;
+  }
+
+  function tellHost(message) {
+    if (window.parent && window.parent !== window) window.parent.postMessage(message, hostOrigin || "*");
+  }
+
   function parentOrigin() {
     try {
       if (location.ancestorOrigins && location.ancestorOrigins.length) return location.ancestorOrigins[0];
@@ -64,6 +79,7 @@
   function checkSession(response) {
     if (session && response.headers.get("X-QQplay-Session") === "expired") {
       session = "";
+      if (watched) watched.stop();
       showWho(null);
       if (login) login.expired();
       tellParent({ type: "qqplay:token-needed" });
@@ -106,6 +122,11 @@
     return date.toLocaleString(document.documentElement.lang || undefined, { dateStyle: "short", timeStyle: "short" });
   }
 
+  // What the person signed in watches, told to the portal while it plays.
+  var watched = window.QQplayProgress && root.hasAttribute("data-progress-url")
+    ? window.QQplayProgress.boot({ root: root, headers: headers, onResponse: checkSession, tell: tellHost })
+    : null;
+
   // ---------------------------------------------------------------- player
 
   function playPrivate(info) {
@@ -126,7 +147,7 @@
     media.setAttribute("playsinline", "");
     media.setAttribute("preload", "metadata");
     if (info.poster) media.setAttribute("poster", info.poster);
-    if (info.src) media.setAttribute("src", info.src);
+    if (info.src && (!info.hls || !window.AkonPlayer)) media.setAttribute("src", info.src);
     box.appendChild(media);
     stage.appendChild(box);
     if (window.AkonPlayer) window.AkonPlayer.init(stage);
@@ -183,12 +204,18 @@
           }
         });
     }
-    return opened.then(function () { if (session) load(); });
+    return opened.then(function () {
+      if (!session) return;
+      load();
+      // Whoever is signed in has what they watch counted from here on.
+      if (watched) watched.start(user);
+    });
   }
 
   function signIn(token, origin, direct, attempt) {
     if (!token || !sessionUrl || (signingIn && !attempt)) return;
     attempt = attempt || 0;
+    knowHost(origin);
     signingIn = true;
     fetch(sessionUrl, {
       method: "POST",
@@ -242,6 +269,7 @@
         fromScript = true;
         signIn(String(event.data.token || ""), event.origin, false);
       } else if (event.data.type === "qqplay:identity" && login) {
+        knowHost(event.origin);
         login.declare(event.data.email, event.data.name, event.origin, false);
       }
     });
@@ -269,6 +297,7 @@
       var params = new URLSearchParams(window.location.search);
       var declared = params.get("email") || params.get("cuser_email") || "";
       if (declared && !match) {
+        knowHost(top ? "" : parentOrigin());
         login.declare(declared, params.get("name") || params.get("cuser_name") || "", top ? "" : parentOrigin(), top);
       }
     }

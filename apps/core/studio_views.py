@@ -148,8 +148,17 @@ def media_edit(request, uid: str):
             "chapters": media.chapters.all(),
             "subtitles": media.subtitles.all(),
             "is_owner": media.owner_id == request.user.id,
+            # The list of a school's students who watched it: not for every
+            # curator who may edit the video (apps.integrations.progress).
+            "sees_students": _sees_students(request.user, media),
         },
     )
+
+
+def _sees_students(user, media: Media) -> bool:
+    from apps.integrations import progress  # imported here: that app imports from this one
+
+    return progress.readable_by(user, media)
 
 
 def _replace_poster(request, media: Media) -> None:

@@ -96,6 +96,7 @@ def launch(request):
     handoff = {
         "session": sessions.issue(identity, method="lti"),
         "user": {
+            "id": identities.person_key(identity),
             "name": identity.user.get_short_name(),
             "avatar": str(avatar(identity.user, "sm")),
             "moderator": identity.is_moderator,

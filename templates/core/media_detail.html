@@ -32,6 +32,8 @@
 {% endblock %}
 
 {% block extra_head %}
+  <link rel="preload" as="script" href="{% url 'javascript-catalog' %}">
+  <link rel="preload" as="script" href="{% static 'js/player.js' %}">
   <link rel="stylesheet" href="{% static 'css/player.css' %}">
   {% for link in oembed_links %}<link rel="alternate" type="{{ link.type }}" href="{{ link.href }}" title="{{ media.title }}">
   {% endfor %}
@@ -81,14 +83,7 @@
            {% if playlist_ctx.next_url %}data-next-url="{{ playlist_ctx.next_url }}" data-next-title="{{ playlist_ctx.next.title }}"{% endif %}
            {% if playlist_ctx.previous_url %}data-prev-url="{{ playlist_ctx.previous_url }}"{% endif %}
            {% if playlist_ctx %}data-autoplay="1"{% endif %}>
-        <video class="player-media" controls playsinline preload="metadata"
-               {% if media.poster %}poster="{{ media.poster.url }}"{% endif %}
-               src="{{ media.file.url }}">
-          {% for subtitle in subtitles %}
-            <track kind="subtitles" srclang="{{ subtitle.language }}" label="{{ subtitle.display_label }}"
-                   src="{% url 'core:subtitle_vtt' media.uid subtitle.language %}">
-          {% endfor %}
-        </video>
+        {% include 'core/_player_video.html' with controls=True %}
       </div>
     {% endif %}
 
@@ -386,6 +381,5 @@
 {% endblock %}
 
 {% block scripts %}
-  <script src="{% static 'vendor/hls.min.js' %}"></script>
-  <script src="{% static 'js/player.js' %}"></script>
+  <script src="{% static 'js/player.js' %}" data-hls-lib="{% static 'vendor/hls.min.js' %}"></script>
 {% endblock %}

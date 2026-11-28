@@ -1,0 +1,4 @@
+{% if media.hls_url %}
+  <noscript>{% include 'core/_video_element.html' %}</noscript>
+{% endif %}
+{% include 'core/_video_element.html' with deferred=media.hls_url %}

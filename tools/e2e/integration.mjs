@@ -11,8 +11,11 @@
 // moment; a student of another class is kept out; a lesson drawn after the
 // page loaded (a single-page site) is picked up, and an address that is not
 // among the integration's sites gets an explanation; the two comment on a
-// video and the teacher hides a comment; the school's server reads the
-// attendance, blocks the
+// video and the teacher hides a comment; the student jumps to the end of a
+// video, which completes nothing, then watches it through: the lesson page
+// hears qqplay:progress and qqplay:completed, the school's server reads the
+// completion from the API and the creator sees it in the studio; the school's
+// server reads the attendance, blocks the
 // student and erases their data. Text selectors follow the default
 // interface language, Brazilian Portuguese, or avoid text altogether.
 //
@@ -220,8 +223,13 @@ function school(state) {
         `<div id="app"></div><script>setTimeout(function () { document.getElementById("app").innerHTML = ${JSON.stringify(widget)}; }, 1200);</script>`));
     }
     if (url.pathname === "/video" && who) {
+      // The lesson page keeps what the element tells it, as a school's would
+      // to tick the lesson off on the screen.
+      const listen = `<script>window.heard = { progress: [], completed: [] };
+        document.addEventListener("qqplay:progress", function (event) { window.heard.progress.push(event.detail); });
+        document.addEventListener("qqplay:completed", function (event) { window.heard.completed.push(event.detail); });</script>`;
       return send(200, "text/html; charset=utf-8", page("Revisão em vídeo",
-        `<div data-qqplay-video="${state.video}" data-layout="both" data-token-url="/token?who=${who}"></div>`));
+        `${listen}<div data-qqplay-video="${url.searchParams.get("v") || state.video}" data-layout="both" data-token-url="/token?who=${who}"></div>`));
     }
     return send(404, "text/plain", "not found");
   });
@@ -287,11 +295,11 @@ async function confirmIn(page) {
 }
 
 /* A person of the school on a lesson page, and the QQplay frame in it. */
-async function lesson(browser, errors, who, path = "aula") {
+async function lesson(browser, errors, who, path = "aula", more = "") {
   const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, ignoreHTTPSErrors: INSECURE });
   const page = await context.newPage();
   watchErrors(page, errors);
-  await page.goto(`${SCHOOL}/${path}?who=${who}`);
+  await page.goto(`${SCHOOL}/${path}?who=${who}${more}`);
   const frame = page.frameLocator("iframe");
   return { context, page, frame };
 }
@@ -319,7 +327,7 @@ async function tool(frame, text, selector) {
 
 async function main() {
   const errors = [];
-  const state = { key: "", secret: "", live: "", video: "", streamKey: "" };
+  const state = { key: "", secret: "", live: "", video: "", short: null, streamKey: "" };
   const server = school(state);
   await new Promise((resolve) => server.listen(PORT, "127.0.0.1", resolve));
   const browser = await chromium.launch();
@@ -374,6 +382,11 @@ async function main() {
     const video = (videos.data.videos || []).find((item) => item.kind === "video");
     expect(Boolean(video), "the API lists the creator's videos");
     state.video = video.id;
+    // The shortest one is watched to the end further on.
+    state.short = (videos.data.videos || [])
+      .filter((item) => item.kind === "video" && item.duration > 0)
+      .sort((a, b) => a.duration - b.duration)[0] || null;
+    expect(Boolean(state.short), "...each with its length");
 
     if (HOOK) {
       onAir = (await hook("publish", state)) === 200;
@@ -493,6 +506,56 @@ async function main() {
       "the teacher hides the comment, for everyone");
     await anaVideo.context.close();
     await ruiVideo.context.close();
+
+    // ------------------------------------------------ watching a video to the end
+    const short = state.short;
+    const watching = await lesson(browser, errors, "ana", "video", `&v=${short.id}`);
+    await watching.frame.locator("[data-chat-who] strong").filter({ hasText: PEOPLE.ana.name }).waitFor({ timeout: WAIT });
+    const player = watching.frame.locator("video");
+    await player.waitFor({ state: "attached", timeout: WAIT });
+    const progressOf = async (query = `?student=${encodeURIComponent(PEOPLE.ana.id)}`) =>
+      (await api(state, "GET", `videos/${short.id}/progress/${query}`)).data;
+    const heard = () => watching.page.evaluate(() => window.heard);
+    // First the shortcut: straight to the last half second, and play that.
+    await player.evaluate(async (video) => {
+      video.muted = true;
+      if (!(video.duration > 0)) await new Promise((resolve) => video.addEventListener("loadedmetadata", resolve, { once: true }));
+      video.currentTime = Math.max(0, video.duration - 0.5);
+      await video.play();
+      await new Promise((resolve) => video.addEventListener("ended", resolve, { once: true }));
+    });
+    await watching.page.waitForFunction(() => window.heard.progress.some((item) => item.position > 0), null, { timeout: WAIT });
+    const skipped = (await progressOf()).progress[0];
+    expect(Boolean(skipped) && skipped.completed === false && skipped.percent < 50 && (await heard()).completed.length === 0,
+      "jumping to the end of a video completes nothing: only what was played counts");
+    // Then the whole of it, from the start.
+    await player.evaluate(async (video) => {
+      video.currentTime = 0;
+      await video.play();
+    });
+    await watching.page.waitForFunction(() => window.heard.completed.length > 0, null,
+      { timeout: short.duration * 1000 + WAIT });
+    const said = await heard();
+    expect(said.completed.length === 1 && said.completed[0].video === short.id && said.completed[0].percent >= 90
+      && Boolean(said.completed[0].completed_at),
+      "the lesson page hears qqplay:completed once, when the portal's server says so");
+    expect(said.progress.length >= 2 && said.progress.every((item) => item.video === short.id && item.duration > 0)
+      && said.progress[said.progress.length - 1].completed === true,
+      "...and qqplay:progress on the way, a few times and no more");
+    const done = await progressOf();
+    expect(done.total === 1 && done.progress[0].student === PEOPLE.ana.id && done.progress[0].completed === true
+      && done.progress[0].percent >= done.complete_at && Boolean(done.progress[0].completed_at),
+      "the school's server reads the completion from the API, by the student's id at the school");
+    const finished = await progressOf("?completed=1");
+    expect(finished.progress.some((row) => row.student === PEOPLE.ana.id)
+      && (await progressOf("?student=nobody-at-all")).total === 0,
+      "...filtered by who completed, and by student");
+    await studio.goto(`${BASE}/studio/videos/${short.id}/progress/`);
+    const listed = studio.locator("table.table tbody tr").filter({ hasText: PEOPLE.ana.name });
+    expect(await listed.count() === 1 && await listed.locator("time").count() === 3,
+      "the creator sees who watched the video and who completed it, in the studio");
+    await shot(studio, "integration-progress");
+    await watching.context.close();
 
     // ------------------------------------------------ inside an LMS (LTI 1.3)
     if (LTI) {

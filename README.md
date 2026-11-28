@@ -645,8 +645,9 @@ site (por exemplo `https://escola.com.br`). Ela tem uma **chave** (pública) e u
 prontos em PHP, Node.js e Python, gera o código de cada live e abre uma prévia
 com um aluno de teste.
 
-O que ainda falta (marcar a aula como concluída e os testes que não foram
-feitos) está em
+A escola também fica sabendo quem concluiu cada vídeo: veja
+[Conclusão de vídeo](#conclusão-de-vídeo). O que ainda falta (nota no LMS,
+concluir a aula no WordPress e os testes que não foram feitos) está em
 [`docs/integracao-fases-pendentes.md`](docs/integracao-fases-pendentes.md).
 
 1. **No servidor da escola**, para o aluno logado, gere um JSON Web Token HS256
@@ -681,7 +682,9 @@ feitos) está em
    pode entrar na página a qualquer momento: o script o encontra, e limpa o
    quadro quando o elemento sai. `data-lang="en"` mostra o quadro em inglês.
    O elemento recebe os eventos `qqplay:signed-in`, `qqplay:signed-out`,
-   `qqplay:status` (agendada, no ar, encerrada) e `qqplay:error`. Se o
+   `qqplay:status` (agendada, no ar, encerrada) e `qqplay:error`; no quadro
+   de um vídeo, também `qqplay:progress` e `qqplay:completed`
+   ([Conclusão de vídeo](#conclusão-de-vídeo)). Se o
    navegador recusar o quadro (site fora da lista da integração, por
    exemplo), o script mostra uma explicação no lugar de um quadro em branco.
 
@@ -708,6 +711,10 @@ feitos) está em
 - **Presença:** cada live guarda quem assistiu e por quantos minutos; o botão
   *Presença* na sala de controle mostra a lista e baixa um CSV, e a API devolve
   o mesmo com o id de cada aluno na escola.
+- **Conclusão de vídeo:** cada vídeo guarda quanto dele cada aluno assistiu de
+  verdade; com 90% está concluído. O botão *Quem assistiu*, na edição do
+  vídeo, mostra a lista e baixa um CSV; a API e um webhook levam o mesmo ao
+  servidor da escola ([detalhes](#conclusão-de-vídeo)).
 - **Aparência:** cor de destaque, título do chat, o texto do selo e a opção de
   esconder os links para o portal, na página da integração.
 - **Pessoas:** a página da integração lista quem entrou pelo site; dá para
@@ -727,6 +734,223 @@ feitos) está em
 - **Diagnóstico:** a página da integração lê um token colado como a entrada
   leria e diz o que há de errado com ele, e lista as últimas entradas
   recusadas com o motivo e o site de onde vieram.
+
+### Conclusão de vídeo
+
+Para cada aluno conectado pela escola e cada vídeo (ou áudio) da biblioteca, o
+portal guarda quanto foi assistido, até onde o aluno chegou e se concluiu. A
+presença das lives continua separada: uma live não vira "vídeo concluído".
+
+**A regra.** Um vídeo está concluído quando o aluno **assistiu de verdade a
+90% da duração**. O limiar fica em um lugar só (`COMPLETE_PERCENT`, em
+`apps/integrations/progress.py`).
+
+- **Pular não conta.** Só vale o tempo realmente reproduzido. Os trechos
+  tocados são guardados como uma união de intervalos: rever o mesmo minuto
+  conta uma vez, e arrastar a barra até o fim não soma nada.
+- **O servidor não confia no navegador.** Enquanto toca, o player do quadro
+  avisa o portal a cada 10 s (e ao pausar, pular, terminar ou sair da página)
+  com a posição e o trecho tocado desde o aviso anterior. O que o portal
+  credita acompanha o **próprio relógio**, em um **ritmo acumulado**: desde o
+  primeiro aviso daquele aluno naquele vídeo, a soma creditada nunca passa de
+  `tempo de relógio × 2 + 1,5 s` (reprodução em até 2×, com uma folga que é
+  dada **uma vez**, não a cada aviso). Muitos avisos pequenos e apressados
+  valem o mesmo que um só; o que passa do ritmo é cortado. Um relógio
+  **adiantado** (outro processo do portal, ou uma data errada gravada no
+  registro) segura o crédito por **no máximo 15 s de relógio** (`MAX_SPAN ÷
+  MAX_RATE`), não por mais: o ponto de partida do ritmo nunca fica mais de 15
+  s à frente do relógio, e a folga não se renova com o aviso seguinte. A hora
+  de cada aviso é lida **depois** de obtida a trava do registro daquele aluno
+  e vídeo, não antes: um aviso que esperou a vez não usa um relógio mais velho
+  que o do aviso anterior, já gravado. Tempo parado não
+  vira saldo: quem volta depois de uma hora tem direito a um aviso (30 s de
+  vídeo), não a sessenta. Um aviso com mais de 30 s de vídeo, ou com posição
+  fora da duração, é recusado inteiro. Na prática, um vídeo de 10 minutos não
+  é concluído em menos de 4 min 29 s de relógio, faça o navegador o que fizer.
+- **Só aluno identificado gera registro.** Um visitante sem sessão da escola
+  assiste (se o vídeo é público), mas não fica registrado. As regras de
+  acesso são as do quadro: vídeo privado só para os alunos do site, gravação
+  de live só para as turmas dela.
+- **A conclusão é gravada uma vez** (`completed_at`) e não é desfeita. O
+  registro vive enquanto a pessoa existir: é apagado com ela (exclusão pela
+  página da integração ou `DELETE students/<id>/`), mantendo ou não as
+  mensagens. As entregas de webhook `video.completed` daquela pessoa, que
+  trazem o id dela e o que assistiu, são apagadas junto e não podem mais ser
+  reenviadas.
+
+**Onde a escola vê:**
+
+| | | Serve para |
+| --- | --- | --- |
+| Estúdio | *Quem assistiu*, na edição do vídeo (`/studio/videos/<id>/progress/`), com CSV. Abre para o dono do vídeo e para administradores, como as páginas da integração; quem só edita vídeos dos outros (editor, gestor) não vê a lista de alunos | o professor conferir |
+| API | `GET /api/integrations/v1/videos/<id>/progress/` | o servidor da escola consultar; **fonte de verdade** |
+| Webhook | `video.completed` | o servidor da escola ser avisado na hora; **fonte de verdade** |
+| Eventos na página | `qqplay:progress`, `qqplay:completed` | atualizar a tela do aluno; **não é prova** |
+
+> Um evento no navegador pode ser forjado pelo próprio aluno (basta um
+> `dispatchEvent` no console). Use os eventos para marcar a aula na tela; para
+> liberar certificado, nota ou a próxima aula, confie no webhook ou na API.
+
+**Eventos no elemento (com o script).** No quadro de um vídeo com um aluno
+conectado:
+
+```js
+const aula = document.querySelector("[data-qqplay-video]");
+aula.addEventListener("qqplay:progress", (e) => {
+  // e.detail = {video, position, seconds, duration, percent, completed}
+});
+aula.addEventListener("qqplay:completed", (e) => {
+  // e.detail = {video, seconds, duration, percent, completed_at}
+});
+```
+
+`qqplay:progress` chega quando o aluno é conectado (onde ele parou) e a cada
+resposta do portal a um aviso do player: a cada 10 s enquanto toca e ao
+pausar, pular ou terminar. `qqplay:completed` chega **uma vez por carregamento
+do quadro**, quando a resposta do **servidor** diz que o vídeo está concluído;
+para quem já tinha concluído antes, logo que é conectado.
+
+Essas duas mensagens (e só elas) vão **só para a página que entregou o token
+do aluno**: a origem de quem enviou o `postMessage` do token ou, quando o
+token veio no endereço, a origem da página pai. Quando essa origem não é
+conhecida (o token veio pelo LMS, ou o quadro não tem origem de pai), elas
+vão para `*`, como as demais mensagens do quadro; `signed-in`, `status` e
+`error` não mudam.
+
+**Sem o script (iframe puro).** O quadro manda as mesmas mensagens à página
+com `window.parent.postMessage`. A origem é a do portal (`event.origin ===
+"https://SEU_PORTAL"`); confira-a, e confira que `event.source` é o seu
+iframe:
+
+```html
+<iframe id="aula" src="https://SEU_PORTAL/embed/ID_DO_VIDEO/?layout=player&school=CHAVE"
+        allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>
+<script>
+  const PORTAL = "https://SEU_PORTAL";
+  const quadro = document.getElementById("aula");
+  window.addEventListener("message", (event) => {
+    if (event.origin !== PORTAL || event.source !== quadro.contentWindow) return;
+    const m = event.data || {};
+    if (m.type === "qqplay:ready") {
+      // o quadro está pronto: entregue o token do aluno (nunca no endereço)
+      quadro.contentWindow.postMessage({ type: "qqplay:token", token: TOKEN_DO_ALUNO }, PORTAL);
+    } else if (m.type === "qqplay:token-needed") {
+      // a sessão acabou: peça um token novo ao seu servidor e mande de novo
+    } else if (m.type === "qqplay:progress") {
+      // {type, video, position, seconds, duration, percent, completed}
+    } else if (m.type === "qqplay:completed") {
+      // {type, video, seconds, duration, percent, completed_at}
+    }
+  });
+</script>
+```
+
+| Mensagem (`event.data.type`) | Campos | Quando |
+| --- | --- | --- |
+| `qqplay:loaded` | `missing: true` se o conteúdo não existe | o quadro apareceu |
+| `qqplay:ready` | | o quadro espera o token (`{type: "qqplay:token", token}`) |
+| `qqplay:token-needed` | | a sessão acabou ou o token foi recusado: mande outro |
+| `qqplay:signed-in` | `name` | o aluno foi conectado |
+| `qqplay:status` | `status`: `scheduled`, `live`, `interrupted`, `ended` | só no quadro de live, quando o estado muda |
+| `qqplay:error` | `message`, `code`: `token`, `origin`, `blocked`, `rate`, `network`, `refused` | a entrada falhou |
+| `qqplay:progress` | `video` (id), `position` (s), `seconds` (assistidos), `duration` (s), `percent` (0 a 100), `completed` (booleano) | só no quadro de vídeo |
+| `qqplay:completed` | `video`, `seconds`, `duration`, `percent`, `completed_at` (ISO 8601) | só no quadro de vídeo, uma vez |
+
+O quadro de uma live é `https://SEU_PORTAL/embed/live/ID_DA_LIVE/?layout=both&school=CHAVE`
+(`layout`: `both`, `player` ou `chat`); o de um vídeo, `…/embed/ID_DO_VIDEO/`
+(`layout`: `both`, `player` ou `comments`). Os dois aceitam `theme=dark|light`
+e `lang=pt-br|en`. O site da página precisa estar na lista de sites da
+integração. O token também pode ir no endereço (`&token=TOKEN`, que o quadro
+tira do endereço assim que usa), mas aí ele passa por históricos e logs: a
+mensagem é o caminho recomendado.
+
+**API.** `GET /api/integrations/v1/videos/<id>/progress/`, com o mesmo
+`Authorization: Bearer <token com "scope": "api">` das outras rotas. Só devolve
+alunos da integração que assina o token, e só de vídeos do dono dela.
+
+| Parâmetro | |
+| --- | --- |
+| `student=<id do aluno na escola>` | só esse aluno (lista vazia se ele nunca tocou o vídeo) |
+| `completed=1` ou `0` | só quem concluiu, ou só quem não concluiu |
+| `page=2` | 200 por página, de quem mais assistiu para quem menos |
+
+```bash
+curl "https://SEU_PORTAL/api/integrations/v1/videos/ID_DO_VIDEO/progress/?student=123" \
+  -H "Authorization: Bearer $QQPLAY_API_TOKEN"
+```
+
+```json
+{
+  "video": "k3x9w2aq71bz",
+  "duration": 600.0,
+  "complete_at": 90,
+  "total": 1,
+  "page": 1,
+  "progress": [
+    {
+      "student": "123",
+      "name": "Ana Lima",
+      "seconds": 541.2,
+      "duration": 600.0,
+      "percent": 90.2,
+      "position": 560.0,
+      "completed": true,
+      "completed_at": "2026-11-28T19:42:10.512345+00:00",
+      "started_at": "2026-11-28T19:30:02.100000+00:00",
+      "last_seen_at": "2026-11-28T19:42:10.512345+00:00"
+    }
+  ]
+}
+```
+
+`seconds` é o tempo realmente assistido (trechos distintos), `position` é onde
+o player estava no último aviso, `percent` é `seconds / duration`, e
+`complete_at` é o percentual que conclui. `GET videos/` traz a duração de cada
+vídeo (`duration`, em segundos).
+
+**Webhook.** Quando a conclusão é gravada, o portal envia `video.completed`
+para o endereço de *Avisos para o seu servidor* da integração pela qual o
+aluno entrou, **uma única vez por aluno e vídeo**, com a assinatura, as novas
+tentativas e o reenvio dos outros webhooks (seção *Webhooks*, mais abaixo):
+
+```http
+POST /seu/webhook
+Content-Type: application/json
+X-QQplay-Event: video.completed
+X-QQplay-Delivery: 4812
+X-QQplay-Signature: sha256=<HMAC-SHA256 do corpo com o segredo da integração>
+```
+
+```json
+{
+  "event": "video.completed",
+  "sent_at": "2026-11-28T19:42:10.530000+00:00",
+  "student": "123",
+  "video": {
+    "id": "k3x9w2aq71bz",
+    "title": "Revisão para a prova",
+    "duration": 600.0,
+    "url": "https://SEU_PORTAL/view/k3x9w2aq71bz/"
+  },
+  "progress": {
+    "seconds": 541.2,
+    "duration": 600.0,
+    "percent": 90.2,
+    "position": 560.0,
+    "completed": true,
+    "completed_at": "2026-11-28T19:42:10.512345+00:00"
+  },
+  "delivery": "4812"
+}
+```
+
+Use `delivery` (ou o par `student` + `video.id`) para não processar duas vezes
+uma entrega repetida por nova tentativa.
+
+Limites conhecidos: a gravação de uma live tocada **dentro do quadro da live**
+não conta como vídeo (para contar, incorpore a gravação como vídeo, com
+`data-qqplay-video`); o vídeo aberto na página do próprio portal, fora da
+integração, também não; e um vídeo sem duração conhecida não é medido.
 
 ### Escola sem servidor próprio
 
@@ -927,7 +1151,8 @@ lives e os vídeos dele e sobre os alunos daquela integração.
 | `GET` `PATCH` `DELETE` | `lives/<id>/` | lê, altera ou exclui (não no ar) |
 | `POST` | `lives/<id>/end/` | encerra |
 | `GET` | `lives/<id>/attendance/` | presença dos alunos da escola: id, nome, minutos, mensagens |
-| `GET` | `videos/` | os vídeos prontos do dono |
+| `GET` | `videos/` | os vídeos prontos do dono, cada um com a duração (`duration`, em segundos) |
+| `GET` | `videos/<id>/progress/` | quem assistiu ao vídeo, quanto e quem concluiu: `student`, `seconds`, `duration`, `percent`, `position`, `completed`, `completed_at`; `?student=<id>`, `?completed=1`, `?page=` ([Conclusão de vídeo](#conclusão-de-vídeo)) |
 | `POST` | `students/<id>/block/`, `…/unblock/` | bloqueia ou libera um aluno |
 | `DELETE` | `students/<id>/` | exclui os dados do aluno; `?keep_messages=1` mantém as mensagens anônimas |
 | `GET` `POST` | `enrolments/` | a lista de matrículas: `?q=` busca; `POST` de um `{email, name, classes, teacher, id, active}` ou de `{"enrolments": [...]}` (até 1000) adiciona ou atualiza |
@@ -950,7 +1175,11 @@ Com um endereço `https` em *Avisos para o seu servidor*, o portal envia um
 `POST` em JSON quando uma live começa (`live.started`), termina (`live.ended`)
 e quando a gravação fica pronta (`recording.ready`), uma vez por live e evento.
 O corpo traz a live (id, título, estado, turmas, horários, endereço e a
-gravação). Os cabeçalhos `X-QQplay-Event` e `X-QQplay-Delivery` dizem o que é,
+gravação). Quando um aluno conclui um vídeo, o portal envia `video.completed`,
+uma vez por aluno e vídeo, com o id do aluno na escola, o vídeo, os segundos
+assistidos, o percentual e o instante (o corpo está em
+[Conclusão de vídeo](#conclusão-de-vídeo)). Todos os eventos vão para o mesmo
+endereço: não há escolha de eventos por integração. Os cabeçalhos `X-QQplay-Event` e `X-QQplay-Delivery` dizem o que é,
 e `X-QQplay-Signature: sha256=…` é o HMAC-SHA256 do corpo com o segredo da
 integração:
 
@@ -1003,6 +1232,33 @@ públicos, nunca para a rede interna do servidor.
   para o endereço do visitante ser lido de `X-Forwarded-For`.
 - A sessão de um aluno só fala no conteúdo do dono da integração: nas lives e
   vídeos de outros criadores ela é um visitante, que só lê o que é público.
+- O que cada aluno assistiu de um vídeo (`progress.py`, modelo
+  `VideoProgress`) segue o desenho da presença das lives, com uma diferença:
+  o player avisa por `POST /embed/api/media/<id>/progress/`
+  (`{"position", "from", "to"}`, com a sessão do quadro) e cada aviso é
+  gravado na hora, dentro de uma transação que trava o registro daquele aluno
+  e vídeo (`select_for_update`), para dois avisos simultâneos não perderem
+  trecho nem concluírem duas vezes. O crédito segue o relógio do servidor em
+  ritmo acumulado (o campo `paced_until` guarda até que instante o que já foi
+  creditado está "pago": o que cada aviso **acrescenta** o adianta em
+  `acréscimo ÷ 2`, e um trecho novo vale `(agora − paced_until) × 2 + 1,5 s`;
+  `paced_until` nunca passa de `agora + 15 s` (`MAX_SPAN ÷ MAX_RATE`), e a hora
+  de cada aviso é lida depois da trava do registro, dentro da transação; um
+  aviso repetido, reenviado porque a resposta se perdeu, não acrescenta nada e
+  não custa nada); os avisos são limitados a 90 por minuto por pessoa
+  e o corpo a 2 KB. A resposta da entrada do quadro traz `user.id`, uma chave
+  derivada (não é o id do aluno na escola nem o número interno) que o player
+  usa para saber se quem entrou é a mesma pessoa: se outra pessoa entra no
+  mesmo quadro, mesmo com o mesmo nome, o que a anterior assistiu é
+  descartado, nunca enviado com a sessão nova.
+  `static/js/embed-progress.js` é o lado do player; ele só é carregado em
+  quadros com `school=`, então o player fora de integração não muda. Trechos
+  que não puderam ser enviados (queda de rede, `429`, erro do servidor)
+  ficam em uma fila e saem um a um, cada um quando o relógio do portal já o
+  aceita inteiro (duração do trecho ÷ 2 depois do anterior, respeitando
+  `Retry-After`); a 1× a fila se esvazia sozinha, a 2× só quando o vídeo para
+  ou desacelera. `node tools/e2e/progress-player.mjs` testa esse lado sem
+  navegador, com relógio e rede simulados.
 - A API do quadro (`/embed/api/…`) responde a qualquer origem (CORS): ela só
   aceita a sessão no cabeçalho `Authorization`, nunca cookies, então a página
   ou o app da própria escola pode usá-la direto.
@@ -1080,7 +1336,7 @@ E2E_PASSWORD=demo-pass-123 node tools/e2e/live.mjs
 </details>
 
 <details>
-<summary><b>Teste de ponta a ponta da integração</b> · 34 verificações, 42 com os e-mails, 48 com o LMS</summary>
+<summary><b>Teste de ponta a ponta da integração</b> · 41 verificações, 49 com os e-mails, 55 com o LMS</summary>
 
 <br>
 
@@ -1092,8 +1348,11 @@ respondida, mensagem fixada, modo lento, aluna silenciada e liberada), uma
 aluna de outra turma fica de fora, uma aula desenhada depois do carregamento
 (site de página única) é encontrada pelo script, um endereço fora da lista de
 sites recebe a explicação, os dois comentam um vídeo da biblioteca e o
-professor oculta um comentário; no fim, o servidor da escola lê a presença,
-bloqueia a aluna e exclui os dados dela. Com `E2E_LIVE_HOOK_SECRET` (o
+professor oculta um comentário; a aluna pula para o fim de um vídeo (o que não
+conclui nada) e depois assiste a ele inteiro: a página da aula recebe
+`qqplay:progress` e `qqplay:completed`, o servidor da escola lê a conclusão
+pela API e o criador a vê no estúdio; no fim, o servidor da escola lê a
+presença, bloqueia a aluna e exclui os dados dela. Com `E2E_LIVE_HOOK_SECRET` (o
 `LIVE_HOOK_SECRET` do portal), a live entra no ar pela chamada do servidor de
 ingestão, sem precisar do OBS. Com `E2E_MAIL_DIR` apontando para a pasta onde
 o portal grava os e-mails (em desenvolvimento:
@@ -1271,6 +1530,7 @@ tools/build_avatars.py  regenera os personagens do perfil
 tools/e2e/smoke.mjs     teste de ponta a ponta no navegador
 tools/e2e/live.mjs      teste de ponta a ponta das lives
 tools/e2e/integration.mjs  teste de ponta a ponta da integração com escolas
+tools/e2e/progress-player.mjs  o player que avisa o progresso, com relógio e rede simulados
 tools/e2e/wordpress.mjs teste do plugin contra um WordPress de verdade
 ```
 

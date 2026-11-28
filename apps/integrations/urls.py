@@ -39,6 +39,7 @@ urlpatterns = [
     path("embed/api/live/<str:uid>/chat/settings/", embed_api(live_views.chat_settings), name="live_settings"),
     # videos of the library and their comments, in a site's frame
     path("embed/api/media/<str:uid>/", embed_api(media_api.info), name="media_info"),
+    path("embed/api/media/<str:uid>/progress/", embed_api(media_api.progress), name="media_progress"),
     path("embed/api/media/<str:uid>/comments/", embed_api(media_api.comments), name="media_comments"),
     path(
         "embed/api/media/<str:uid>/comments/<uuid:comment_id>/hide/",
@@ -52,6 +53,7 @@ urlpatterns = [
     path("api/integrations/v1/lives/<str:uid>/end/", api.live_end, name="api_live_end"),
     path("api/integrations/v1/lives/<str:uid>/attendance/", api.live_attendance, name="api_live_attendance"),
     path("api/integrations/v1/videos/", api.videos, name="api_videos"),
+    path("api/integrations/v1/videos/<str:uid>/progress/", api.video_progress, name="api_video_progress"),
     path("api/integrations/v1/enrolments/", api.enrolment_list, name="api_enrolments"),
     path("api/integrations/v1/enrolments/<str:email>/", api.enrolment_detail, name="api_enrolment"),
     # purchases posted by the sales platforms (hooks.py)
@@ -91,4 +93,6 @@ urlpatterns = [
     path("studio/integrations/<uuid:pk>/enrolments/", views.enrolments_view, name="enrolments"),
     path("studio/integrations/<uuid:pk>/lms/", views.lms_view, name="lms"),
     path("studio/integrations/<uuid:pk>/people/<int:person_id>/", views.person, name="person"),
+    # who watched a video of the library, and who completed it (progress.py)
+    path("studio/videos/<str:uid>/progress/", views.video_progress, name="video_progress"),
 ]

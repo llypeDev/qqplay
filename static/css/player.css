@@ -370,12 +370,12 @@
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.2s ease;
-  animation: pl-spin 0.85s linear infinite;
   filter: drop-shadow(0 0 10px rgba(34, 211, 238, 0.45));
 }
 
 .player.pl-waiting .pl-spinner {
   opacity: 1;
+  animation: pl-spin 0.85s linear infinite;
 }
 
 @keyframes pl-spin {
