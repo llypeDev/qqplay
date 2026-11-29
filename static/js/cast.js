@@ -110,6 +110,7 @@
     this.level = root.querySelector("[data-cast-level]");
     this.status = root.querySelector("[data-cast-status]");
     this.previewBtn = root.querySelector("[data-cast-preview]");
+    this.resolution = root.querySelector("[data-cast-resolution]");
     this.startBtn = root.querySelector("[data-cast-start]");
     this.stopBtn = root.querySelector("[data-cast-stop]");
     this.stream = null;
@@ -144,7 +145,7 @@
     this.previewBtn.addEventListener("click", function () { self.preview(); });
     this.startBtn.addEventListener("click", function () { self.start(); });
     this.stopBtn.addEventListener("click", function () { self.stop(gettext("Streaming stopped.")); });
-    Array.prototype.forEach.call(root.querySelectorAll('input[name="cast-source"]'), function (input) {
+    Array.prototype.forEach.call(root.querySelectorAll('input[name="cast-source"], [data-cast-resolution]'), function (input) {
       input.addEventListener("change", function () {
         if (!self.streaming) self.release();
       });
@@ -177,10 +178,16 @@
     if (this.stream) return Promise.resolve(this.stream);
     var audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
     var source = this.source();
+    var height = this.resolution && this.resolution.value === "1080" ? 1080 : 720;
+    var width = height === 1080 ? 1920 : 1280;
+    var videoConstraints = {
+      width: { ideal: width, max: width }, height: { ideal: height, max: height },
+      frameRate: { ideal: 30, max: 30 },
+    };
     var media;
     if (source === "screen") {
       media = navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 30 }, width: { max: 1920 }, height: { max: 1080 } },
+        video: videoConstraints,
         audio: true,
       }).then(function (display) {
         return navigator.mediaDevices.getUserMedia({ audio: audio }).then(function (mic) {
@@ -203,7 +210,7 @@
       });
     } else {
       media = navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+        video: videoConstraints,
         audio: audio,
       }).then(function (camera) {
         self.tracks = camera.getTracks();
@@ -285,7 +292,10 @@
   Caster.prototype.preview = function () {
     var self = this;
     this.say("");
-    this.acquire().catch(function (error) { self.failToStart(error); });
+    if (this.resolution) this.resolution.disabled = true;
+    this.acquire().then(function () {
+      if (self.resolution) self.resolution.disabled = self.startBtn.disabled || self.streaming;
+    }).catch(function (error) { self.failToStart(error); });
   };
 
   Caster.prototype.failToStart = function (error) {
@@ -303,6 +313,7 @@
     this.stopBtn.hidden = !on;
     this.badge.hidden = !on;
     this.startBtn.disabled = false;
+    if (this.resolution) this.resolution.disabled = on;
     Array.prototype.forEach.call(this.root.querySelectorAll('input[name="cast-source"]'), function (input) {
       input.disabled = on;
     });
@@ -313,6 +324,7 @@
     var self = this;
     if (this.streaming) return;
     this.startBtn.disabled = true;
+    if (this.resolution) this.resolution.disabled = true;
     this.say(gettext("Starting…"));
     this.acquire()
       .then(function () {
@@ -320,6 +332,7 @@
           method: "POST",
           credentials: "same-origin",
           headers: { Accept: "application/json", "X-CSRFToken": csrf() },
+          body: new URLSearchParams({ height: String(self.captureHeight()) }),
         });
       })
       .then(function (response) {
@@ -342,9 +355,20 @@
     return "";
   };
 
+  Caster.prototype.captureHeight = function () {
+    if (!this.resolution || this.resolution.value !== "1080") return 720;
+    var track = this.stream.getVideoTracks()[0];
+    var size = track && track.getSettings ? track.getSettings() : {};
+    return size.width && size.height && size.width <= 1280 && size.height <= 720 ? 720 : 1080;
+  };
+
   Caster.prototype.record = function () {
     var self = this;
-    var options = { videoBitsPerSecond: 2500000, audioBitsPerSecond: 128000 };
+    var options = {
+      videoBitsPerSecond: this.captureHeight() === 1080 ? 4500000 : 2500000,
+      audioBitsPerSecond: 128000,
+      videoKeyFrameIntervalDuration: 2000,
+    };
     var type = this.mimeType();
     if (type) options.mimeType = type;
     try {

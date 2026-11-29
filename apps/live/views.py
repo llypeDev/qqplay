@@ -651,7 +651,8 @@ def cast_start(request, uid: str):
     folder.mkdir(parents=True)
     target = f"{settings.LIVE_RTMP_INTERNAL_URL.rstrip('/')}/{live.encoder_key}"
     try:
-        relay.start(folder, target, cwd=settings.BASE_DIR)
+        height = 1080 if request.POST.get("height") == "1080" else 720
+        relay.start(folder, target, cwd=settings.BASE_DIR, height=height)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.exception("live %s: the browser relay did not start", live.uid)
         relay.write_status(folder, "failed", reason="failed", error=str(exc)[:300])

@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from unittest import mock
@@ -29,12 +30,12 @@ class RelayVideoTests(unittest.TestCase):
         subprocess.run([FFMPEG, "-v", "error", "-y", *args], check=True, capture_output=True, timeout=60)
 
     @classmethod
-    def record(cls, target, *, size="640x360", fps=30, gop=60, profile="main", bitrate="2500k", seconds=6):
+    def record(cls, target, *, size="640x360", fps=30, gop=60, profile="main", level="3.1", bitrate="2500k", seconds=6):
         cls.ffmpeg(
             "-f", "lavfi", "-i", f"testsrc2=size={size}:rate={fps}:duration={seconds}",
             "-f", "lavfi", "-i", f"sine=sample_rate=48000:duration={seconds}",
             "-c:v", "libx264", "-threads:v", "2", "-preset", "veryfast", "-tune", "zerolatency",
-            "-profile:v", profile, "-level:v", "3.1", "-pix_fmt", "yuv420p",
+            "-profile:v", profile, "-level:v", level, "-pix_fmt", "yuv420p",
             "-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0",
             "-b:v", bitrate, "-minrate", bitrate, "-maxrate", bitrate, "-bufsize", "5000k",
             "-x264-params", "nal-hrd=cbr",
@@ -44,7 +45,7 @@ class RelayVideoTests(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.root)))
 
-    def relay(self, source, *, chunks=6, copy_video):
+    def relay(self, source, *, chunks=6, copy_video, preset=relay_probe.HD):
         data = source.read_bytes()
         for seq in range(chunks):
             (self.folder / f"{seq:08d}.chunk").write_bytes(
@@ -53,8 +54,8 @@ class RelayVideoTests(unittest.TestCase):
         (self.folder / "end").touch()
         output = self.folder / "out.flv"
         with mock.patch.object(relay, "command", wraps=relay.command) as command:
-            self.assertEqual(relay.run(self.folder, str(output)), 0)
-        command.assert_called_once_with(FFMPEG, str(output), copy_video=copy_video)
+            self.assertEqual(relay.run(self.folder, str(output), preset), 0)
+        command.assert_called_once_with(FFMPEG, str(output), copy_video=copy_video, preset=preset)
         status = relay.read_status(self.folder)
         self.assertEqual((status["state"], status["fed"]), ("stopped", chunks))
         self.assertEqual(list(self.folder.glob("*.chunk")), [])
@@ -107,6 +108,26 @@ class RelayVideoTests(unittest.TestCase):
         )
         self.assert_copy(source, self.relay(source, copy_video=True))
 
+    def test_full_hd_copy_preserves_video(self):
+        source = self.folder / "full-hd.mkv"
+        self.record(source, size="1920x1080", level="4.1", bitrate="4500k")
+        self.assert_copy(source, self.relay(source, copy_video=True, preset=relay_probe.FULL_HD))
+
+    def test_full_hd_fallback_preserves_1080p(self):
+        source = self.folder / "full-hd-25fps.mkv"
+        self.record(source, size="1920x1080", level="4.0", fps=25)
+        video, audio, packets = self.inspect(self.relay(source, copy_video=False, preset=relay_probe.FULL_HD))
+        self.assertEqual((video["width"], video["height"], len(packets)), (1920, 1080, 180))
+        self.assert_aac(audio)
+
+    def test_full_hd_fallback_fits_large_sources_and_keeps_small_ones(self):
+        for source_size, output_size in (("2560x1440", (1920, 1080)), ("640x360", (640, 360))):
+            with self.subTest(source_size=source_size):
+                source = self.folder / "short.mkv"
+                self.record(source, size=source_size, level="5.0", seconds=1)
+                video, _, _ = self.inspect(self.relay(source, copy_video=False, preset=relay_probe.FULL_HD))
+                self.assertEqual((video["width"], video["height"]), output_size)
+
     def test_h264_with_wrong_cadence_is_reencoded(self):
         source = self.folder / "25fps.mkv"
         self.record(source, fps=25, gop=50)
@@ -142,7 +163,7 @@ class RelayVideoTests(unittest.TestCase):
             with self.subTest(options=options):
                 source = self.folder / "incompatible.mkv"
                 self.record(source, **options)
-                self.assertFalse(relay_probe.can_copy(FFPROBE, source.read_bytes()[:relay.PROBE_BYTES]))
+                self.assertFalse(relay_probe.can_copy(FFPROBE, source.read_bytes()[:relay_probe.HD.sample_bytes]))
 
     def test_short_recording_is_flushed_through_fallback(self):
         source = self.folder / "short.mkv"
@@ -166,13 +187,13 @@ class StartupSampleTests(unittest.TestCase):
             (folder / "00000000.chunk").write_bytes(b"abc")
             following = folder / "00000001.chunk"
             following.write_bytes(b"def")
+            preset = replace(relay_probe.HD, sample_bytes=4)
             with (
-                mock.patch.object(relay, "PROBE_BYTES", 4),
                 mock.patch.object(relay.shutil, "which", return_value="ffprobe"),
                 mock.patch.object(relay_probe, "can_copy", return_value=False) as probe,
             ):
-                pending, copy_video = relay._startup_sample(folder)
-            probe.assert_called_once_with("ffprobe", b"abc")
+                pending, copy_video = relay._startup_sample(folder, preset)
+            probe.assert_called_once_with("ffprobe", b"abc", preset)
             self.assertEqual(list(pending), [b"abc"])
             self.assertEqual(following.read_bytes(), b"def")
             self.assertFalse(copy_video)

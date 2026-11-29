@@ -765,10 +765,17 @@ class BrowserCastTests(LiveTestCase):
         self.assertEqual(response.status_code, 201)
         payload = response.json()
         folder, target = start.call_args.args
+        self.assertEqual(start.call_args.kwargs["height"], 720)
         self.assertEqual(folder, self.root / self.live.playback_id / payload["session"])
         self.assertTrue(folder.is_dir())
         self.assertEqual(target, f"rtmp://ingest.internal:1935/live/{self.live.encoder_key}")
         self.assertEqual(payload["chunk_url"], f"/studio/lives/{self.live.uid}/cast/{payload['session']}/0/")
+
+    def test_owner_can_start_a_full_hd_relay(self):
+        with mock.patch("apps.live.relay.start") as start:
+            response = self.client.post(self.start_url, {"height": "1080"})
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(start.call_args.kwargs["height"], 1080)
 
     def test_only_the_owner_and_curators_can_stream(self):
         self.client.logout()
