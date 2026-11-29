@@ -107,6 +107,48 @@ class UploadFlowTests(TestCase):
         self.assertEqual(response.status_code, 400)
 
 
+class BrowserPartSizeTests(TestCase):
+    """The browser's flow (the same session, the same parts) keeps the size rule:
+    every part is chunk_size bytes, except the last one, which may be shorter."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.user = User.objects.create_user(email="parte@example.com", password="x" * 20)
+        self.client.force_authenticate(self.user)
+        self.tmp = Path(settings.BASE_DIR) / ".test-media" / uuid.uuid4().hex
+        self.override = override_settings(MEDIA_ROOT=str(self.tmp), CELERY_TASK_ALWAYS_EAGER=False)
+        self.override.enable()
+
+    def tearDown(self):
+        self.override.disable()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def start(self, total):
+        response = self.client.post(
+            "/api/v1/uploads/", {"filename": "aula.mp4", "total_size": total, "chunk_size": CHUNK}, format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        return response.json()["id"]
+
+    def part(self, session_id, index, size):
+        return self.client.put(
+            f"/api/v1/uploads/{session_id}/chunk/?index={index}",
+            data=b"x" * size, content_type="application/octet-stream",
+        )
+
+    def test_a_part_bigger_than_the_chunk_size_is_refused(self):
+        session = self.start(total=CHUNK * 2)
+        response = self.part(session, 0, CHUNK * 2)
+        self.assertNotEqual(response.status_code, 200)
+        self.assertEqual(UploadSession.objects.get(pk=session).next_index, 0)
+
+    def test_a_short_part_before_the_last_is_refused_and_the_last_may_be_short(self):
+        session = self.start(total=CHUNK + CHUNK // 2)
+        self.assertNotEqual(self.part(session, 0, CHUNK // 2).status_code, 200)
+        self.assertEqual(self.part(session, 0, CHUNK).status_code, 200)
+        self.assertEqual(self.part(session, 1, CHUNK // 2).status_code, 200)
+
+
 class ResumeAndHousekeepingTests(TestCase):
     """What the browser relies on to resume, cancel, and what cleans up after it."""
 

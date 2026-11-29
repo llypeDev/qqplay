@@ -2,7 +2,7 @@ from django.urls import path
 
 from apps.live import views as live_views
 
-from . import api, hooks, lti_views, media_api, views, wordpress
+from . import api, content_api, hooks, lti_views, media_api, school_events, views, wordpress
 from .sessions import embed_api
 
 app_name = "integrations"
@@ -56,6 +56,32 @@ urlpatterns = [
     path("api/integrations/v1/videos/<str:uid>/progress/", api.video_progress, name="api_video_progress"),
     path("api/integrations/v1/enrolments/", api.enrolment_list, name="api_enrolments"),
     path("api/integrations/v1/enrolments/<str:email>/", api.enrolment_detail, name="api_enrolment"),
+    # the school's content (content_api.py): uploads come before media/<uid>/,
+    # which would otherwise take "uploads" for a uid
+    path("api/integrations/v1/media/uploads/", content_api.upload_start, name="api_upload_start"),
+    path("api/integrations/v1/media/uploads/<uuid:upload_id>/", content_api.upload_detail, name="api_upload"),
+    path(
+        "api/integrations/v1/media/uploads/<uuid:upload_id>/chunk/", content_api.upload_chunk,
+        name="api_upload_chunk",
+    ),
+    path(
+        "api/integrations/v1/media/uploads/<uuid:upload_id>/complete/", content_api.upload_complete,
+        name="api_upload_complete",
+    ),
+    path("api/integrations/v1/media/by-ref/<path:external_id>/", content_api.media_by_ref, name="api_media_by_ref"),
+    path("api/integrations/v1/media/<str:uid>/", content_api.media_detail, name="api_media"),
+    path(
+        "api/integrations/v1/media/<str:uid>/subtitles/<str:lang>/", content_api.media_subtitles,
+        name="api_media_subtitles",
+    ),
+    path("api/integrations/v1/playlists/", content_api.playlist_list, name="api_playlists"),
+    path(
+        "api/integrations/v1/playlists/by-ref/<path:external_id>/", content_api.playlist_by_ref,
+        name="api_playlist_by_ref",
+    ),
+    path("api/integrations/v1/lives/by-ref/<path:external_id>/", content_api.live_by_ref, name="api_live_by_ref"),
+    # the school's events (school_events.py): its content and trainings, one at a time
+    path("api/integrations/v1/school/events/", school_events.school_event, name="api_school_events"),
     # purchases posted by the sales platforms (hooks.py)
     path("api/integrations/hooks/<str:key>/<str:secret>/", hooks.receive, name="purchase_hook"),
     # launched from inside an LMS (LTI 1.3: lti.py)

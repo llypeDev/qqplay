@@ -974,6 +974,64 @@ não conta como vídeo (para contar, incorpore a gravação como vídeo, com
 `data-qqplay-video`); o vídeo aberto na página do próprio portal, fora da
 integração, também não; e um vídeo sem duração conhecida não é medido.
 
+### Conector da Escola
+
+A Escola Virtual da Quero-Quero (o outro projeto) é a fonte da verdade: ela
+cria, altera e apaga trilhas, cursos, lições, mídias e treinamentos, e avisa
+o portal por avisos assinados. O contrato entre os dois está em
+[`docs/contrato-escola.md`](docs/contrato-escola.md) (versão 1); aqui fica
+o lado do portal. `GET /api/integrations/v1/` responde `"contract": [1]`.
+
+**Avisos:** `POST /api/integrations/v1/school/events/` (`school_events.py`). Cada
+aviso traz o estado completo de uma coisa, com uma `revision` que só cresce para
+ela. O mesmo `event_id` é respondido como da primeira vez e não se aplica de
+novo; uma `revision` que não passa da última aplicada responde
+`{"applied": false, "reason": "stale"}` e não muda nada. A resposta de um
+aviso é rápida: nada de conversão de vídeo acontece nela. Os recibos ficam
+30 dias (tarefa `purge_school_receipts` no Celery beat); as revisões ficam.
+Cada integração tem os seus avisos: um aviso por vez, com a linha da
+integração travada na transação.
+
+**Regras de organização (o portal decide; a Escola não sabe delas):**
+
+- **Curso:** cada família de curso vira a playlist privada `course:<família>`
+  (título "Curso: <título>"). Ela segue a versão *publicada* de maior número;
+  sem versão publicada, a de maior número que não esteja arquivada. Versão
+  arquivada nunca conta: se todas estão arquivadas, a playlist fica vazia e o
+  curso sai das trilhas. Entram as lições de vídeo, áudio e
+  PDF, na ordem de `position`. Cada lição aponta para a mídia da Escola
+  (`media:<media_id>`); uma mídia que ainda não chegou fica de fora e entra
+  sozinha quando o envio termina. Lição de texto e prova não entram.
+- **Trilha:** a playlist privada `path:<id>` (título "Trilha: <título>") tem as
+  mídias dos cursos na ordem das etapas e, dentro de cada etapa, na ordem de
+  `course_ids`, cada mídia uma vez. Trilha apagada: a playlist vai, as mídias
+  ficam.
+- **Mídia apagada na Escola** (`media.deleted`): a mídia sai do portal, e as
+  playlists que a listavam são refeitas.
+- **Treinamento online:** a live privada `event:<id>`, da turma `ev-<id>`
+  (o id tem de caber em 57 caracteres, por causa do limite de 60 das turmas).
+  A resposta traz `refs.live` com o `embed_url` do quadro
+  (`/embed/live/<uid>/?school=<chave>`). Cancelado (por `event.cancelled` ou por
+  `status: "cancelado"`, sem diferenciar maiúsculas), ou enviado como
+  `modality: "presencial"` (deixou de ser online): apagado se nunca foi ao ar,
+  encerrado se foi. Presencial sem live anterior não faz nada (responde 200).
+  Situações fora do contrato (`agendado`, `realizado`, `cancelado`) são 400
+  com `field`. Quando o treinamento volta a ser online depois de a live ter ido
+  ao ar, ela ganha uma live nova; a antiga fica com a gravação, e o link dela
+  passa a ter o nome `event:<id>#<uid>`.
+- **Tudo é privado:** as playlists e as lives da Escola nunca aparecem no
+  catálogo nem em listas de conteúdo não listado. Cada mídia que chega da
+  Escola também é privada, e o `embed_url` dela leva `?school=<chave>` para
+  abrir para as pessoas da integração depois do login.
+- **Isolamento:** o conteúdo que uma escola criou é só dela, mesmo quando
+  outra integração é do mesmo dono. Em todas as rotas (inclusive as antigas de
+  lives e vídeos), no quadro, nos avisos de live e no progresso, a outra não
+  lê, não lista, não altera e não exibe. Conteúdo criado no portal (sem link de
+  escola) continua compartilhado pelas integrações do dono.
+- **Estúdio:** o que a escola criou aparece como gerenciado pela escola. Não
+  dá para torná-lo público nem trocar as turmas da live pelo estúdio nem pela
+  API; a sincronização da escola também devolve o conteúdo ao privado.
+
 ### Escola sem servidor próprio
 
 Quem vende por Hotmart, Kiwify, Memberkit, Cademí e parecidas não tem um
@@ -1185,6 +1243,92 @@ curl -X POST https://SEU_PORTAL/api/integrations/v1/lives/ \
   -H "Authorization: Bearer $QQPLAY_API_TOKEN" -H "Content-Type: application/json" \
   -d '{"title": "Revisão", "scheduled_for": "2026-11-20T19:00:00-03:00", "classes": ["3A"]}'
 ```
+
+</details>
+
+<details>
+<summary><b>API de conteúdo: vídeos, playlists e lives da escola</b></summary>
+
+<br>
+
+A escola é a fonte da verdade. Ela manda o estado desejado sob os **seus**
+ids (`external_id`: até 200 caracteres, sem espaços), e o QQplay cria, atualiza
+ou apaga o que for preciso. Repetir o mesmo pedido não muda nada, então a
+escola pode reenviar depois de uma falha. Usa o mesmo token de `"scope": "api"`
+da seção acima e age em nome do dono da integração. Tudo o que é criado aqui
+é privado.
+
+| | Endereço (`/api/integrations/v1/…`) | |
+| --- | --- | --- |
+| `POST` | `media/uploads/` | começa o envio de um arquivo: `external_id`, `kind` (`video`, `audio` ou `document`, que é PDF), `title`, `description`, `filename`, `total_size` (até 4 GB), `chunk_size` (de 1 a 32 MB, padrão 5 MB). Responde `upload_id` |
+| `GET` | `media/uploads/<upload_id>/` | onde o envio chegou (`received`, `next_index`), para retomar; `refused` traz o motivo, se o envio foi recusado |
+| `PUT` | `media/uploads/<upload_id>/chunk/?index=N` | uma parte, em ordem, no corpo binário. Parte fora de ordem: 409 com `expected_index`. Cada parte tem `chunk_size` bytes, exceto a última |
+| `POST` | `media/uploads/<upload_id>/complete/` | transforma os bytes em mídia (201) e começa o processamento |
+| `DELETE` | `media/uploads/<upload_id>/` | cancela o envio e apaga os bytes |
+| `GET` | `media/by-ref/<external_id>/` | a mídia daquele id |
+| `GET` `PATCH` `DELETE` | `media/<uid>/` | lê; muda `title` e `description`; ou apaga, junto com as notícias de conclusão daquele vídeo |
+| `PUT` `DELETE` | `media/<uid>/subtitles/<idioma>/` | legenda em WebVTT ou SubRip, até 1 MB, que substitui a anterior. `pt-BR` vira `pt-br` |
+| `PUT` | `playlists/by-ref/<external_id>/` | `title`, `description`, `items` (uids de mídia, em ordem). A playlist fica com exatamente esses itens: 201 na criação, 200 na atualização |
+| `GET` `DELETE` | `playlists/by-ref/<external_id>/` | lê ou apaga a playlist. As mídias ficam |
+| `GET` | `playlists/` | as playlists da integração, 200 por página (`?page=`) |
+| `PUT` | `lives/by-ref/<external_id>/` | `title`, `description`, `scheduled_for`, `classes`, `chat`, `record`. Sempre privada: `visibility`, se vier, tem de ser `private` (outro valor dá 400), e a gravação também é privada. Campo omitido volta ao padrão. Responde a live com o servidor e a chave do OBS: 201 na criação, 200 na atualização |
+| `GET` `DELETE` | `lives/by-ref/<external_id>/` | lê ou apaga. Apagar uma live no ar dá 409 |
+
+Erros vêm em JSON como `{"code": "…", "message": "…"}`, com `field` quando for
+validação. Os códigos são `invalid` (400), `bad_json` (400, o corpo não é um
+objeto JSON), `incomplete` (400), `refused` (400, o envio foi recusado), `completed`
+(400), `out_of_order` (409), `exists` (409, com a mídia que já existe), `on_air`
+(409), `invalid_items` e `duplicate_items` (400, com as listas), `too_large` (413),
+`not_found` (404) e `server_error` (500, sem detalhes). Texto com o caractere NUL
+é recusado com 400.
+
+A mídia tem `id`, `external_id`, `kind`, `title`, `description`, `state`
+(`pending`, `processing`, `ready` ou `failed`), `failure_reason`, `duration`,
+`visibility`, `created_at` e `embed_url`.
+
+```json
+{"media": {"id": "k2x9m4q7", "external_id": "curso-3-aula-1", "kind": "video",
+           "title": "Aula 1", "state": "pending", "visibility": "private",
+           "duration": 0.0, "embed_url": "https://SEU_PORTAL/embed/k2x9m4q7/"}}
+```
+
+```bash
+# 1. começa o envio
+curl -X POST https://SEU_PORTAL/api/integrations/v1/media/uploads/ \
+  -H "Authorization: Bearer $QQPLAY_API_TOKEN" -H "Content-Type: application/json" \
+  -d '{"external_id": "curso-3-aula-1", "kind": "video", "title": "Aula 1", "filename": "aula1.mp4", "total_size": 10485760}'
+# 201 {"upload_id": "3f1c…", "chunk_size": 5242880, "next_index": 0}
+
+# 2. envia cada parte, em ordem
+curl -X PUT "https://SEU_PORTAL/api/integrations/v1/media/uploads/3f1c…/chunk/?index=0" \
+  -H "Authorization: Bearer $QQPLAY_API_TOKEN" -H "Content-Type: application/octet-stream" \
+  --data-binary @parte0.bin
+# 200 {"next_index": 1}
+
+# 3. conclui o envio
+curl -X POST https://SEU_PORTAL/api/integrations/v1/media/uploads/3f1c…/complete/ \
+  -H "Authorization: Bearer $QQPLAY_API_TOKEN"
+# 201 {"media": {"id": "k2x9m4q7", "state": "pending", …}}
+
+# 4. monta o curso com os itens na ordem
+curl -X PUT https://SEU_PORTAL/api/integrations/v1/playlists/by-ref/curso-3/ \
+  -H "Authorization: Bearer $QQPLAY_API_TOKEN" -H "Content-Type: application/json" \
+  -d '{"title": "Curso 3", "items": ["k2x9m4q7", "p7qa2x9b"]}'
+```
+
+- Um `external_id` que já tem mídia recusa um novo envio (409 `exists`), a menos
+  que a mídia esteja `failed`. Nesse caso o novo envio **substitui** o arquivo:
+  a mídia mantém o mesmo `id` e continua nas playlists.
+- Um PDF (`kind: "document"`) precisa terminar em `.pdf` e começar por `%PDF-`; caso
+  contrário o envio é recusado (400, com `refused` no `GET`) e não pode ser concluído.
+  Um arquivo `.pdf` enviado como vídeo ou áudio também é recusado. O PDF fica pronto sem HLS.
+- Apagar uma mídia a tira das playlists. A escola reenvia a playlist, que é a
+  fonte da verdade.
+- Uma integração só enxerga o que ela mesma criou. As rotas por `<uid>` (mídia,
+  legendas e itens de playlist) respondem 404 para uma mídia de outra integração,
+  mesmo do mesmo dono. As rotas por `external_id` só alcançam os objetos da
+  própria integração.
+- Um envio que não termina é apagado em 24 horas.
 
 </details>
 

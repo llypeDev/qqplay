@@ -173,6 +173,57 @@ Quatro das cinco escolhas foram feitas antes das partes 6.1 a 6.3:
 5. **Por quanto tempo guardar** o registro de quem assistiu. **Decidido:**
    enquanto a pessoa existir; é apagado junto com ela.
 
+## API de conteúdo: a escola cria e mantém o que é dela
+
+A escola envia cada vídeo, áudio e PDF de lição, cada curso ou trilha como
+playlist e cada treinamento online como live, sob os seus próprios ids
+(`external_id`). O QQplay cria, atualiza e apaga tudo isso sozinho. O código
+está em `apps/integrations/content_api.py`, com o vínculo em `ContentRef` (um
+por integração, tipo e `external_id`, apagado junto com o objeto) e os
+metadados de envio em `ApiUpload`. O envio em partes é o de
+`apps/uploader/services.py`, que as rotas do navegador também usam. Uso e
+exemplos estão no [README](../README.md#integração-com-a-sua-escola), e os
+testes em `apps/integrations/test_content.py`.
+
+Decisões tomadas. Quem discordar muda o código e os testes juntos:
+
+- As rotas novas devolvem erros como `{"code", "message"}` (e `field`, na
+  validação). As de `api.py` continuam com `{"detail"}`, então a API tem dois
+  formatos.
+- `PUT` substitui por completo: campo omitido volta ao padrão. Em uma live, isso
+  quer dizer privada, com chat e gravação ligados e sem turmas.
+- `DELETE` de algo que não existe responde 404. A escola trata como já apagado.
+- Um item `failed` sob o mesmo `external_id` é substituído no lugar: mesmo
+  `uid`, mesmas playlists. O novo envio recebe o arquivo e os derivados antigos
+  são apagados antes.
+- As rotas por `uid` (mídia, legendas, itens de playlist) só alcançam mídia que
+  a própria integração criou: outra integração do mesmo dono recebe 404. Uma
+  revisão apontou que a versão anterior deixava uma integração alterar a mídia
+  de outra.
+- Live da escola é sempre privada, e a gravação também. `visibility` com outro
+  valor que não `private` é recusado com 400.
+- Corpo que não é um objeto JSON é recusado com 400 `bad_json`, nas rotas novas
+  e nas de `api.py`. Antes, um `PATCH` com corpo quebrado respondia 200 sem mudar
+  nada. Texto com o caractere NUL é recusado (o PostgreSQL responderia 500).
+- A mídia que chega da Escola entra nas playlists numa tarefa (`rebuild_school_playlists`), enfileirada quando o envio confirma. A resposta do envio não espera a reconstrução. Se a fila recusar a tarefa, a reconstrução roda na própria requisição, para a playlist acompanhar a mídia.
+- Qualquer falha das rotas novas volta em JSON (`server_error`, 500, sem detalhe
+  técnico), nunca na página de erro do Django.
+- Cada parte do envio tem `chunk_size` bytes, exceto a última. A ordem é
+  conferida depois de ler a parte, sob trava de linha (`select_for_update`): dois
+  pedidos para a mesma parte não gravam duas vezes.
+- Um PDF precisa começar por `%PDF-`. Um envio recusado perde os bytes e fica
+  marcado com o motivo (`refused`); a escola começa outro.
+- Legenda guarda só os trechos (`SubtitleCue`); o arquivo enviado não é
+  guardado.
+
+| Pendência | Por que importa | Como fechar |
+| --- | --- | --- |
+| Não rodou em PostgreSQL | A unicidade de `ContentRef` e o `select_for_update` das corridas só foram exercitados com SQLite, que ignora a trava. As corridas são simuladas nos testes, fazendo a primeira busca voltar vazia | Subir a stack de produção e mandar o mesmo `external_id` em paralelo |
+| `process_media` no envio do navegador sem `on_commit` | A API de conteúdo já espera o commit (com teste). O envio do navegador (`apps/uploader/views.py`) ainda chama `delay` depois da transação: se o broker cair nesse instante, o item fica `pending` e nada o recupera | Trocar por `transaction.on_commit`, como na API, e varrer itens `pending` antigos |
+| Limpeza antes do commit na substituição | Os arquivos do item `failed` são apagados antes do novo envio ser gravado. Se o envio falhar depois, o item fica `failed` sem arquivo, e só um novo envio resolve | Mover a limpeza para depois do commit, em uma pasta com nome de geração |
+| Trava das partes só provada em SQLite | O teste da corrida de partes intercala dois pedidos na mesma thread. O `select_for_update` de verdade, com dois processos, só se prova em PostgreSQL | Mandar a mesma parte em paralelo contra a stack de produção |
+| Playlist sem limite de itens | O `PUT` aceita a lista inteira, sem teto | Fixar um limite (por exemplo 500) se a escola mandar listas grandes |
+
 ## Pendências das fases entregues
 
 Nada aqui impede o uso. São coisas não testadas, ou complementos que ficaram
@@ -195,7 +246,7 @@ de fora de propósito.
 | Gravação tocada dentro do quadro da live não conta | Quando a live termina, a gravação toca no mesmo quadro, com o chat: isso não gera registro de vídeo | Incorporar a gravação como vídeo (`data-qqplay-video`), ou estender o registro ao quadro da live se a escola pedir |
 | Vídeo visto no portal, fora da integração, não conta | Só há registro para pessoa conectada pela escola, no quadro com `school=` | Decidir se contas do portal também devem ter registro |
 | Fila de trechos a 2× | Depois de uma queda de rede, o player reenvia os trechos espaçados para o servidor aceitá-los inteiros. A 1× a fila se esvazia sozinha; a 2× não sobra ritmo, e o que ficou para trás só é creditado quando o vídeo para ou desacelera (ou se perde, se a aba fecha antes) | Aceitar, ou deixar o servidor creditar atrasados com outro limite |
-| Entregas de webhook de um vídeo apagado | Apagar a **pessoa** apaga as entregas `video.completed` dela. Apagar o **vídeo** apaga o registro, mas as entregas daquele vídeo ficam até a integração ser excluída | Apagar as entregas junto com o vídeo, se for o caso |
+| Entregas de webhook de um vídeo apagado | Apagar a **pessoa** apaga as entregas `video.completed` dela. Apagar o **vídeo** apaga o registro, mas as entregas daquele vídeo ficam até a integração ser excluída. Pela API de conteúdo (`DELETE media/<uid>/`) elas são apagadas junto; pelo estúdio e pelo admin, não | Usar o mesmo caminho no estúdio e no admin |
 | Professores também geram registro | Quem entra como moderador é uma pessoa da integração como as outras, e aparece na lista e na API | Filtrar por papel se a escola pedir |
 | CSV de presença da live sem proteção contra fórmulas | O CSV novo de *Quem assistiu* neutraliza nomes que começam com `=`, `+`, `-` ou `@`; o de presença, mais antigo, não | Aplicar o mesmo tratamento em `apps/live/views.py` |
 

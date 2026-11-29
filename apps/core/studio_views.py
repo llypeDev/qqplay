@@ -37,6 +37,17 @@ class MediaDetailsForm(forms.ModelForm):
         self.fields["category"].queryset = Category.objects.order_by("name")
         self.fields["category"].empty_label = gettext_lazy("No category")
         self.fields["title"].widget.attrs.update({"maxlength": 255, "autocomplete": "off"})
+        # A video the school made is managed by the school: it stays private here.
+        self.school_made = bool(self.instance.pk) and self.instance.content_refs.exists()
+        if self.school_made:
+            self.fields["visibility"].disabled = True
+            self.fields["visibility"].help_text = gettext_lazy("Managed by the school: it stays private.")
+
+    def clean(self):
+        cleaned = super().clean()
+        if self.school_made:
+            cleaned["visibility"] = Media.Visibility.PRIVATE
+        return cleaned
 
 
 @login_required

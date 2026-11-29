@@ -6,7 +6,7 @@ from django.core.exceptions import ValidationError
 from django.utils import timezone
 
 from . import net, pictures, webhooks
-from .models import ExternalIdentity, WebhookDelivery
+from .models import ExternalIdentity, Integration, WebhookDelivery
 
 #: Seconds before each new try of a failed delivery.
 WEBHOOK_BACKOFF = (30, 120, 600, 1800)
@@ -60,6 +60,27 @@ def deliver_webhook(self, delivery_id: int) -> str:
     if not delivery.ok and delivery.event != "test" and self.request.retries < len(WEBHOOK_BACKOFF):
         raise self.retry(countdown=WEBHOOK_BACKOFF[self.request.retries])
     return "delivered" if delivery.ok else "failed"
+
+
+@shared_task(name="integrations.rebuild_school_playlists", ignore_result=True)
+def rebuild_school_playlists(integration_id: int, external_id: str) -> str:
+    """The school's playlists that list a media item which just arrived
+    (school_events.media_arrived). Idempotent: a second run changes nothing."""
+    from . import school_events
+
+    integration = Integration.objects.filter(pk=integration_id).first()
+    if integration is None:
+        return "gone"
+    school_events.rebuild_for_media(integration, external_id)
+    return "rebuilt"
+
+
+@shared_task(name="integrations.purge_school_receipts", ignore_result=True)
+def purge_school_receipts() -> int:
+    """Remove the answers kept for school events older than 30 days (school_events.py)."""
+    from . import school_events
+
+    return school_events.purge_receipts()
 
 
 @shared_task(name="integrations.send_login_code", ignore_result=True, autoretry_for=(OSError,), retry_backoff=5,

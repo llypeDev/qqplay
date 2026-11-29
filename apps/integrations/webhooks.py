@@ -32,7 +32,7 @@ from django.db import IntegrityError, transaction
 from django.urls import reverse
 from django.utils import timezone
 
-from .models import Integration, WebhookDelivery
+from .models import ContentRef, Integration, WebhookDelivery
 
 EVENTS = ("live.started", "live.ended", "recording.ready", "video.completed", "test")
 
@@ -74,7 +74,11 @@ def notify(live, event: str) -> list[WebhookDelivery]:
     from .tasks import deliver_webhook
 
     deliveries = []
-    for integration in Integration.objects.filter(owner_id=live.owner_id, is_active=True).exclude(webhook_url=""):
+    recipients = Integration.objects.filter(owner_id=live.owner_id, is_active=True).exclude(webhook_url="")
+    school_ids = list(ContentRef.objects.filter(live=live).values_list("integration_id", flat=True))
+    if school_ids:  # a live a school made is that school's alone
+        recipients = recipients.filter(pk__in=school_ids)
+    for integration in recipients:
         if WebhookDelivery.objects.filter(integration=integration, event=event, subject=live.uid).exists():
             continue
         payload = {"event": event, "sent_at": timezone.now().isoformat(), "live": live_data(live)}

@@ -6104,6 +6104,230 @@ msgstr ""
 msgid "paced until"
 msgstr "ritmo contado até"
 
+msgid "A document is a PDF file (.pdf)."
+msgstr "Um documento é um arquivo PDF (.pdf)."
+
+msgid "A media item is in the playlist once."
+msgstr "Uma mídia só pode estar na playlist uma vez."
+
+msgid "A subtitle file is 1 MB or smaller."
+msgstr "O arquivo de legenda tem no máximo 1 MB."
+
+msgid "No cues could be read: send WebVTT or SubRip."
+msgstr "Não foi possível ler nenhum trecho: envie WebVTT ou SubRip."
+
+msgid "No such media item."
+msgstr "Mídia não encontrada."
+
+msgid "No such playlist."
+msgstr "Playlist não encontrada."
+
+msgid "No such upload."
+msgstr "Envio não encontrado."
+
+msgid "The external id has 1 to 200 characters, with no spaces."
+msgstr "O id externo tem de 1 a 200 caracteres, sem espaços."
+
+msgid "The file is larger than 4 GB."
+msgstr "O arquivo é maior que 4 GB."
+
+msgid "The file needs a name."
+msgstr "O arquivo precisa de um nome."
+
+msgid "The language is a code such as pt-BR or en."
+msgstr "O idioma é um código como pt-BR ou en."
+
+msgid "The media item needs a title."
+msgstr "A mídia precisa de um título."
+
+msgid "The playlist needs a title."
+msgstr "A playlist precisa de um título."
+
+msgid "The subtitles must be UTF-8 text."
+msgstr "As legendas precisam estar em texto UTF-8."
+
+msgid "There is already a media item under this external id."
+msgstr "Já existe uma mídia com este id externo."
+
+msgid "These are not media items of yours."
+msgstr "Estes não são mídias suas."
+
+msgid "chunk_size is a whole number of bytes."
+msgstr "chunk_size é um número inteiro de bytes."
+
+msgid "content link"
+msgstr "vínculo de conteúdo"
+
+msgid "content links"
+msgstr "vínculos de conteúdo"
+
+msgid "id on the school's side"
+msgstr "id na escola"
+
+msgid "items is a list of media item ids, in order."
+msgstr "items é uma lista de uids de mídia, em ordem."
+
+msgid "kind"
+msgstr "tipo"
+
+msgid "kind is video, audio or document."
+msgstr "kind é video, audio ou document."
+
+msgid "total_size is the file's size in bytes."
+msgstr "total_size é o tamanho do arquivo em bytes."
+
+msgid "upload"
+msgstr "envio"
+
+msgid "upload from an integration"
+msgstr "envio de uma integração"
+
+msgid "uploads from integrations"
+msgstr "envios de integrações"
+
+msgid "A PDF is sent as kind document."
+msgstr "Um PDF é enviado como kind document."
+
+msgid "A live from the school is always private: visibility is private."
+msgstr "Uma live da escola é sempre privada: visibility é private."
+
+msgid "A part is at most chunk_size bytes."
+msgstr "Uma parte tem no máximo chunk_size bytes."
+
+msgid "Every part but the last is exactly chunk_size bytes."
+msgstr "Toda parte, exceto a última, tem exatamente chunk_size bytes."
+
+msgid "Text cannot contain the NUL character."
+msgstr "O texto não pode conter o caractere NUL."
+
+msgid "That file name is not allowed."
+msgstr "Este nome de arquivo não é permitido."
+
+msgid "The body must be a JSON object."
+msgstr "O corpo precisa ser um objeto JSON."
+
+msgid "The file is not a PDF: it does not start with %PDF-."
+msgstr "O arquivo não é um PDF: ele não começa por %PDF-."
+
+msgid "The server could not finish the request."
+msgstr "O servidor não conseguiu concluir o pedido."
+
+msgid "refused because"
+msgstr "recusado porque"
+
+#: apps/integrations/school_events.py:0
+msgid "%(field)s is missing or not valid."
+msgstr "%(field)s está ausente ou não é válido."
+
+#: apps/integrations/school_events.py:0
+msgid "This version of the contract is not supported here."
+msgstr "Esta versão do contrato não é suportada aqui."
+
+#: apps/integrations/school_events.py:0
+msgid "A school event is 1 MB or smaller."
+msgstr "Um aviso da escola tem no máximo 1 MB."
+
+#: apps/integrations/school_events.py:0
+msgid "The training id is too long for a class name: 57 characters at most."
+msgstr ""
+"O id do treinamento é longo demais para o nome de uma turma: no máximo 57 "
+"caracteres."
+
+#: apps/integrations/school_events.py:0
+msgid "answer"
+msgstr "resposta"
+
+#: apps/integrations/school_events.py:0
+msgid "school event receipt"
+msgstr "recibo de aviso da escola"
+
+#: apps/integrations/school_events.py:0
+msgid "school event receipts"
+msgstr "recibos de avisos da escola"
+
+#: apps/integrations/school_events.py:0
+msgid "kind of thing"
+msgstr "tipo de item"
+
+#: apps/integrations/school_events.py:0
+msgid "revision"
+msgstr "revisão"
+
+#: apps/integrations/school_events.py:0
+msgid "school revision"
+msgstr "revisão da escola"
+
+#: apps/integrations/school_events.py:0
+msgid "school revisions"
+msgstr "revisões da escola"
+
+#: apps/integrations/school_events.py:0
+msgid "course"
+msgstr "curso"
+
+#: apps/integrations/school_events.py:0
+msgid "version"
+msgstr "versão"
+
+#: apps/integrations/school_events.py:0
+msgid "lessons"
+msgstr "lições"
+
+#: apps/integrations/school_events.py:0
+msgid "school course version"
+msgstr "versão de curso da escola"
+
+#: apps/integrations/school_events.py:0
+msgid "school course versions"
+msgstr "versões de curso da escola"
+
+#: apps/integrations/school_events.py:0
+msgid "school path"
+msgstr "trilha da escola"
+
+#: apps/integrations/school_events.py:0
+msgid "school paths"
+msgstr "trilhas da escola"
+
+#: apps/integrations/school_events.py:0
+msgid "stages"
+msgstr "etapas"
+
+#: apps/integrations/school_events.py:0
+msgid "The body is too large."
+msgstr "O corpo é grande demais."
+
+#: apps/integrations/school_events.py:0
+msgid "The body is nested too deeply."
+msgstr "O corpo está aninhado fundo demais."
+
+#: apps/integrations/school_events.py:0
+msgid "Text must be valid Unicode."
+msgstr "O texto precisa ser Unicode válido."
+
+#: apps/integrations/school_events.py:0
+msgid ""
+"The file arrived, but it could not be queued for processing: send it again."
+msgstr ""
+"O arquivo chegou, mas não pôde entrar na fila de processamento: envie de "
+"novo."
+
+#: apps/integrations/school_events.py:0
+msgid "Managed by the school: it stays private."
+msgstr "Gerenciado pela escola: continua privado."
+
+#: apps/integrations/school_events.py:0
+msgid "This playlist is managed by the school: it stays private."
+msgstr "Esta playlist é gerenciada pela escola: continua privada."
+
+#: apps/integrations/school_events.py:0
+msgid "A live from the school is always private."
+msgstr "Uma live da escola é sempre privada."
+
+#: apps/integrations/school_events.py:0
+msgid "The classes of a live from the school come from the school."
+msgstr "As turmas de uma live da escola vêm da escola."
+
 #~ msgid "reaction revision"
 #~ msgstr "revisão das reações"
 

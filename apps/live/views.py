@@ -78,6 +78,13 @@ class LiveForm(forms.ModelForm):
         widget.attrs["data-picker-min"] = "today"
         stored = self.instance.scheduled_for if not self.is_bound else None
         widget.attrs["data-utc"] = stored.isoformat() if stored else ""
+        # A live the school made is managed by the school: its visibility and its
+        # classes are the school's, and the studio cannot change them.
+        self.school_made = bool(self.instance.pk) and self.instance.content_refs.exists()
+        if self.school_made:
+            self.fields["visibility"].disabled = True
+            self.fields["groups"].disabled = True
+            self.fields["visibility"].help_text = gettext_lazy("Managed by the school: it stays private.")
 
     def clean_groups(self):
         from .models import parse_groups
@@ -91,6 +98,8 @@ class LiveForm(forms.ModelForm):
             parsed = parse_datetime(raw)
             if parsed is not None and timezone.is_aware(parsed):
                 data["scheduled_for"] = parsed
+        if self.school_made:
+            data["visibility"] = "private"  # the school's live: see __init__
         return data
 
 

@@ -83,6 +83,12 @@ class MediaUpdateSerializer(serializers.ModelSerializer):
         fields = ["title", "description", "visibility", "category"]
         extra_kwargs = {"title": {"required": False}}
 
+    def validate_visibility(self, value):
+        # A video the school made is managed by the school: it stays private.
+        if self.instance is not None and value != self.instance.visibility and self.instance.content_refs.exists():
+            raise serializers.ValidationError(_("Managed by the school: it stays private."))
+        return value
+
 
 class CommentSerializer(serializers.ModelSerializer):
     author_email = serializers.SerializerMethodField()

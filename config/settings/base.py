@@ -183,6 +183,13 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 30,
         "options": {"expires": 25},
     },
+    # Answers kept for the school's events are dropped after 30 days; the
+    # revisions they guard stay (school_events.py).
+    "purge-school-receipts": {
+        "task": "integrations.purge_school_receipts",
+        "schedule": 60 * 60,
+        "options": {"expires": 30 * 60},
+    },
 }
 
 #: Unfinished chunked uploads older than this are removed by the purge task.
