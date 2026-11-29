@@ -167,8 +167,8 @@ def recording_payload(request, live: Live):
         # Frames play the recording where the live was, chat and all.
         payload["play"] = {
             "hls": media.hls_url or "",
-            "src": media.file.url if media.file else "",
-            "poster": media.poster.url if media.poster else "",
+            "src": media.file_url if media.file else "",
+            "poster": media.poster_url if media.poster else "",
             "kind": media.kind,
         }
         return payload
@@ -240,11 +240,11 @@ def _int(value, default: int = 0) -> int:
 def lives(request):
     listed = Live.objects.filter(access.live_listed_q()).select_related("owner", "recording")
     context = {
-        "on_air": listed.filter(status__in=Live.ON_AIR).order_by("-started_at"),
-        "upcoming": listed.filter(status=Live.Status.SCHEDULED).order_by(
+        "on_air": access.with_card_thumbs(request.user, listed.filter(status__in=Live.ON_AIR).order_by("-started_at")),
+        "upcoming": access.with_card_thumbs(request.user, listed.filter(status=Live.Status.SCHEDULED).order_by(
             F("scheduled_for").asc(nulls_last=True), "-created_at"
-        )[:24],
-        "recent": listed.filter(status=Live.Status.ENDED).order_by("-ended_at")[:12],
+        )[:24]),
+        "recent": access.with_card_thumbs(request.user, listed.filter(status=Live.Status.ENDED).order_by("-ended_at")[:12]),
     }
     return render(request, "live/lives.html", context)
 

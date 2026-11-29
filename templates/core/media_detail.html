@@ -54,28 +54,28 @@
       </div>
     {% elif media.kind == "image" %}
       <figure class="stage stage-image" style="margin:0">
-        <img src="{{ media.file.url }}" alt="{{ media.title }}">
+        <img src="{{ media.file_url }}" alt="{{ media.title }}">
       </figure>
     {% elif media.kind == "document" %}
       {% if extension == "PDF" %}
-        <div class="stage stage-doc"><iframe src="{{ media.file.url }}#view=FitH" title="{{ media.title }}"></iframe></div>
+        <div class="stage stage-doc"><iframe src="{{ media.file_url }}#view=FitH" title="{{ media.title }}"></iframe></div>
       {% else %}
         <div class="stage stage-missing">
           <div class="stack">
             {% icon "file-text" "icon-xl" %}
             <h2>{{ media.original_name|default:media.title }}</h2>
             <p>{% translate "This document cannot be previewed in the browser." %}</p>
-            <a class="btn btn-primary" href="{{ media.file.url }}" download>{% icon "download" "icon-sm" %}{% blocktranslate with size=media.size_bytes|filesizeformat %}Download {{ size }}{% endblocktranslate %}</a>
+            <a class="btn btn-primary" href="{{ media.file_url }}" download>{% icon "download" "icon-sm" %}{% blocktranslate with size=media.size_bytes|filesizeformat %}Download {{ size }}{% endblocktranslate %}</a>
           </div>
         </div>
       {% endif %}
     {% else %}
       <div class="player" data-player
-           data-src="{{ media.file.url }}"
+           data-src="{{ media.file_url }}"
            {% if media.hls_url %}data-hls="{{ media.hls_url }}"{% endif %}
            data-kind="{{ media.kind }}"
            data-title="{{ media.title }}"
-           {% if media.poster %}data-poster="{{ media.poster.url }}"{% endif %}
+           {% if media.poster %}data-poster="{{ media.poster_url }}"{% endif %}
            {% if chapters %}data-chapters="{{ chapters_json }}"{% endif %}
            {% if storyboard_json %}data-storyboard="{{ storyboard_json }}"{% endif %}
            data-resume-key="{{ media.uid }}"
@@ -196,7 +196,7 @@
         {% endif %}
 
         {% if media.file %}{% if media.kind == "image" or media.kind == "document" or can_edit %}
-          <a class="btn btn-sm" href="{{ media.file.url }}" download>{% icon "download" "icon-sm" %}<span class="hide-sm">{% translate "Download" %}</span></a>
+          <a class="btn btn-sm" href="{{ media.file_url }}" download>{% icon "download" "icon-sm" %}<span class="hide-sm">{% translate "Download" %}</span></a>
         {% endif %}{% endif %}
         {% if can_edit %}
           <a class="btn btn-sm" href="{% url 'core:media_edit' media.uid %}">{% icon "pencil" "icon-sm" %}{% translate "Edit" %}</a>

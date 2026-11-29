@@ -111,10 +111,13 @@ def index(request):
     stats = trending = live_now = upcoming_lives = None
     if first_page and not filtered:
         lives = Live.objects.filter(access.live_listed_q()).select_related("owner", "category", "recording")
-        live_now = list(lives.filter(status__in=Live.ON_AIR).order_by("-started_at")[:4])
-        upcoming_lives = list(
+        live_now = access.with_card_thumbs(
+            request.user, lives.filter(status__in=Live.ON_AIR).order_by("-started_at")[:4]
+        )
+        upcoming_lives = access.with_card_thumbs(
+            request.user,
             lives.filter(status=Live.Status.SCHEDULED, scheduled_for__gte=timezone.now() - timedelta(hours=1))
-            .order_by("scheduled_for")[:4]
+            .order_by("scheduled_for")[:4],
         )
         listed = access.listed_media()
         stats = listed.aggregate(

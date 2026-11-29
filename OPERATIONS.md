@@ -93,6 +93,75 @@ e faixa de legenda.
 - **O segredo das lives** (`LIVE_HOOK_SECRET`) precisa ser o mesmo no portal e
   no serviço `live`. Depois de trocá-lo, reinicie os dois.
 
+## Vídeos privados e links assinados
+
+Os arquivos de um vídeo privado não saem por `/media/` sem um token. Esse é o
+comportamento desde a correção de segurança que trouxe os links assinados; antes,
+qualquer pessoa com a URL baixava o original, o HLS inteiro e o pôster.
+
+- **Formato:** `/media/s/<token>/media/AAAA/MM/<uid>/...`. Um token cobre a
+  pasta inteira do vídeo: os caminhos relativos dos playlists herdam o prefixo.
+  As legendas são assinadas com o identificador do vídeo dono.
+- **Validade:** o token é `<janela>.<assinatura>`. Uma janela dura
+  `MEDIA_SIGNED_URL_SECONDS` (padrão 21600, ou seja, 6 horas), e o link vale na
+  janela em que foi feito e na seguinte. Na prática, dura de 6 a 12 horas, e
+  quem começa a assistir perto da virada não é cortado no meio. Links feitos
+  para o mesmo vídeo na mesma janela são iguais, o que ajuda o cache.
+- **Quem recebe o link:** o dono (na página e no editor), e o quadro de uma
+  escola integrada, pelo `play_info`. Quem tem o link assinado consegue baixar
+  o vídeo até o fim da validade, e um link de escola funciona assim por desenho.
+- **Revogação:** trocar `SECRET_KEY` invalida todos os links assinados, além de
+  desconectar todo mundo (veja a seção acima). Um vídeo que vira privado deixa
+  de responder nos links públicos antigos na hora. Um link assinado que já foi
+  emitido continua valendo até o fim da janela seguinte.
+- **Grafias de caminho:** um caminho que nomeia uma pasta protegida de outra
+  forma (outra caixa, como `MEDIA/`, ponto ou espaço no fim de um segmento, uid
+  em maiúsculas), e qualquer nome com `~` (o nome curto 8.3 que o Windows dá a
+  uma pasta, como `GL4AY9~1`) responde 404 em qualquer sistema. O Windows trata
+  esses nomes como a mesma pasta; o Linux, não. Dentro de `media/` só existe o
+  formato `media/AAAA/MM/<uid>/<arquivo>`, e dentro de `subtitles/` só
+  `subtitles/AAAA/MM/<arquivo>`; o Django tira o `~` de todo nome gravado, então
+  nenhum arquivo legítimo o tem. Avatares e as demais pastas não mudam.
+- **Listas e páginas:** miniatura assinada só sai para quem pode abrir o vídeo
+  (`access.can_view_media`). Numa playlist, entrada que você não pode abrir
+  aparece sem miniatura e sem título. Na lista de lives, a miniatura da gravação
+  só aparece para quem pode abrir a gravação.
+- **Visibilidade da gravação:** a gravação de uma live recebe a visibilidade da
+  live quando ela termina, e não acompanha depois. Se a live mudar de visibilidade
+  depois, a gravação continua com a antiga. Quem pode abrir a gravação é o que
+  vale na página; a lista só mostra a miniatura nesse mesmo caso.
+- **Admin:** o formulário de mídia mostra os links assinados, somente leitura.
+  Nenhum link plano de arquivo privado aparece no admin.
+- **Caddy:** nenhuma mudança. `deploy/Caddyfile` já encaminha todo `/media/` ao
+  portal, e o cabeçalho `Cache-Control: private` chega ao navegador porque o
+  Caddy copia esse cabeçalho junto com o arquivo.
+- **Conferir depois de publicar:** troque `SEU-DOMINIO`, `AAAA/MM` e `uid` pelo
+  caminho de um vídeo privado. O pedido sem token deve responder 404:
+
+  ```bash
+  curl -I https://SEU-DOMINIO/media/media/AAAA/MM/UID/clip.mp4
+  ```
+
+  Pelo link assinado que a página do dono mostra, deve responder 200.
+- **O que há dentro de `qqplay_media`, e o que sai por `/media/`:**
+
+  | Pasta | Conteúdo | Pela rota `/media/` |
+  |---|---|---|
+  | `media/AAAA/MM/<uid>/` | original, pôster, HLS, prévias de um vídeo | só com token, se o vídeo for privado |
+  | `subtitles/AAAA/MM/` | arquivos de legenda | só com token, se o vídeo dono for privado |
+  | `avatars/` | fotos de perfil | sempre, como antes |
+  | `uploads/<id>/` | partes de um envio ainda em andamento | **nunca**, nem com token (404) |
+
+  As gravações de live ficam em `LIVE_RECORDINGS_DIR` (padrão `.live/recordings`,
+  e no Docker, o volume `qqplay_live`), fora de `qqplay_media`: não são servidas
+  por `/media/`. Não aponte `LIVE_RECORDINGS_DIR` para dentro de `MEDIA_ROOT`.
+  A codificação escreve só dentro da pasta do próprio vídeo, sem temporários
+  em outro lugar.
+- **O que continua como antes:** arquivos de `avatars/` e uma pasta
+  `media/AAAA/MM/<uid>` sem registro de vídeo são servidos como sempre. Apagar um
+  vídeo pelo portal remove a pasta junto; só sobra pasta quando o arquivo foi
+  apagado fora do portal, por exemplo direto no volume.
+
 ## Uma coisa que não é uma tarefa
 
 Este repositório não contém código de nenhum sistema anterior, e a licença dele

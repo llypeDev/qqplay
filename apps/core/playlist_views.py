@@ -106,8 +106,13 @@ def playlist_edit(request, uid: str):
     if request.method == "POST":
         return _mutate(request, playlist)
 
-    entries = playlist.entries.select_related("media").order_by("position", "id")
-    in_list = set(entries.values_list("media_id", flat=True))
+    entries = list(playlist.entries.select_related("media").order_by("position", "id"))
+    for entry in entries:
+        # An entry the editor may not open shows no picture and no title: the
+        # owner can still remove it, but nothing of it is handed out.
+        entry.openable = access.can_view_media(request.user, entry.media)
+        entry.thumb = access.thumbnail_for(request.user, entry.media)
+    in_list = {entry.media_id for entry in entries}
     suggestions = (
         Media.objects.filter(state=Media.State.READY)
         .filter(Q(owner=request.user) | access.listed_q())

@@ -126,15 +126,15 @@
           </div>
         {% elif media.file and media.kind == "image" %}
           {% if show_title %}<div class="embed-title">{{ media.title }}</div>{% endif %}
-          <img class="embed-image" src="{{ media.file.url }}" alt="{{ media.title }}">
+          <img class="embed-image" src="{{ media.file_url }}" alt="{{ media.title }}">
         {% elif media.file and media.kind == "video" or media.file and media.kind == "audio" %}
           {% if show_title %}<div class="embed-title">{{ media.title }}</div>{% endif %}
           <div class="player" data-player data-embed="1"
-               data-src="{{ media.file.url }}"
+               data-src="{{ media.file_url }}"
                {% if media.hls_url %}data-hls="{{ media.hls_url }}"{% endif %}
                data-kind="{{ media.kind }}"
                {% if show_title %}data-title="{{ media.title }}"{% endif %}
-               {% if media.poster %}data-poster="{{ media.poster.url }}"{% endif %}
+               {% if media.poster %}data-poster="{{ media.poster_url }}"{% endif %}
                {% if chapters_json != "[]" %}data-chapters="{{ chapters_json }}"{% endif %}
                {% if storyboard_json %}data-storyboard="{{ storyboard_json }}"{% endif %}
                {% if media.kind == "audio" %}data-visualizer="1"{% endif %}

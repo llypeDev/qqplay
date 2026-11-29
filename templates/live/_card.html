@@ -1,8 +1,8 @@
 {% load akon humanize i18n %}{% url 'live:watch' live.uid as live_url %}
 <article class="media-card live-card live-card-{{ live.status }}">
   <a class="thumb thumb-live" href="{{ live_url }}" tabindex="-1" aria-hidden="true">
-    {% if live.recording and live.recording.thumbnail_url %}
-      <img src="{{ live.recording.thumbnail_url }}" alt="" loading="lazy" decoding="async">
+    {% if live.card_thumb %}
+      <img src="{{ live.card_thumb }}" alt="" loading="lazy" decoding="async">
     {% else %}
       <span class="live-thumb-art">{% icon "radio" %}</span>
     {% endif %}

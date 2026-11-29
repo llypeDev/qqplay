@@ -13,6 +13,8 @@ from django.utils import timezone
 from django.utils.text import slugify
 from django.utils.translation import gettext_lazy as _
 
+from . import signing
+
 ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 
@@ -160,14 +162,33 @@ class Media(models.Model):
         minutes, seconds = divmod(rest, 60)
         return f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
 
+    def _file_url(self, relative: str) -> str:
+        """URL of one file of this item. A private item's link carries a token
+        (apps/media/signing.py): that is how the owner, and a school's frame,
+        fetch the bytes without a cookie. Public and unlisted items keep plain URLs."""
+        if not relative:
+            return ""
+        if self.visibility == self.Visibility.PRIVATE:
+            relative = signing.protect(self.uid, relative)
+        return _media_url(relative)
+
+    @property
+    def file_url(self) -> str:
+        """URL of the original upload (the video, the image, the PDF)."""
+        return self._file_url(self.file.name if self.file else "")
+
+    @property
+    def poster_url(self) -> str:
+        return self._file_url(self.poster.name if self.poster else "")
+
     @property
     def hls_url(self) -> str:
-        """Public URL of the HLS playlist, or an empty string when not packaged."""
-        return _media_url(self.hls_playlist)
+        """URL of the HLS playlist, or an empty string when not packaged."""
+        return self._file_url(self.hls_playlist)
 
     @property
     def storyboard_url(self) -> str:
-        return _media_url(self.storyboard)
+        return self._file_url(self.storyboard)
 
     @property
     def storyboard_config(self) -> dict:
@@ -181,9 +202,9 @@ class Media(models.Model):
     def thumbnail_url(self) -> str:
         """Best still picture for cards: the poster, or the image itself."""
         if self.poster:
-            return self.poster.url
+            return self.poster_url
         if self.kind == self.Kind.IMAGE and self.file:
-            return self.file.url
+            return self.file_url
         return ""
 
     @property
