@@ -1278,6 +1278,8 @@ Mídia de lição tem `external_id` no formato do contrato: `media:<id da mídia
 
 As rotas novas respondem erros como `{"code": "…", "message": "…", "field": "…"}`, com `field` quando for
 validação. As rotas antigas de `api.py` (lives e vídeos) respondem `{"detail": "…", "code": "…"}`, com `field` quando houver. Os códigos são `invalid` (400), `bad_json` (400, o corpo não é um
+
+Nas rotas antigas de `api.py`, todo texto da URL e da query é checado antes de qualquer consulta ao banco. Caractere NUL (que o PostgreSQL recusa) ou sequência que não é UTF-8 válido: o identificador no caminho (`uid` de live ou de vídeo, `email` de matrícula, `external_id` de aluno) responde 404 com `code: "not_found"`; o valor de um parâmetro de query (`page`, `status`, `student`, `completed`, `q`, `keep_messages`) responde 400 com `code: "invalid"` e `field` com o nome do parâmetro. Corpo JSON segue a regra da seção de erros acima (`field: "body"`).
 objeto JSON), `incomplete` (400), `refused` (400, o envio foi recusado), `completed`
 (400), `out_of_order` (409), `exists` (409, com a mídia que já existe), `on_air`
 (409), `invalid_items` e `duplicate_items` (400, com as listas), `too_large` (413),

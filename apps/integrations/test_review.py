@@ -18,7 +18,7 @@ from apps.media.models import Media
 from apps.media.tasks import process_media
 
 from . import tokens
-from .models import ContentRef
+from .models import ContentRef, ExternalIdentity
 from .tasks import rebuild_school_playlists
 from .tests import IntegrationTestCase
 
@@ -325,3 +325,37 @@ class ProcessingTests(ReviewTestCase):
             response = self.finish_upload("media:rede2")
         self.assertEqual(response.status_code, 201, response.content)
         self.assertEqual(self.items("course:f"), ["media:rede2"])
+
+
+class OldRouteInputTests(ReviewTestCase):
+    """The old routes of api.py refuse text PostgreSQL cannot store (a NUL character,
+    a lone surrogate) before any query runs: an identifier in the path answers 404,
+    a query value answers 400 with its field. Checked here with the query itself
+    forbidden, because the test database (SQLite) would accept the NUL."""
+
+    def refuse_query(self):
+        return mock.patch.object(Live.objects, "filter", side_effect=AssertionError("a query ran"))
+
+    def test_a_nul_in_an_identifier_of_an_old_route_is_a_404_before_any_query(self):
+        with self.refuse_query():
+            response = self.api("get", "lives/a%00b/")
+        self.assertEqual((response.status_code, response.json()["code"]), (404, "not_found"))
+
+    def test_a_nul_in_a_student_identifier_is_a_404_before_any_query(self):
+        with mock.patch.object(ExternalIdentity.objects, "filter", side_effect=AssertionError("a query ran")):
+            response = self.api("get", "students/aluno%00x/")
+        self.assertEqual((response.status_code, response.json()["code"]), (404, "not_found"))
+
+    def test_a_nul_in_a_query_value_is_a_400_naming_the_field_before_any_query(self):
+        with self.refuse_query():
+            response = self.api("get", "lives/?status=a%00b")
+        self.assertEqual((response.status_code, response.json()["field"]), (400, "status"))
+
+    def test_a_nul_in_the_page_query_is_a_400_before_any_query(self):
+        with self.refuse_query():
+            response = self.api("get", "lives/?page=%00")
+        self.assertEqual((response.status_code, response.json()["field"]), (400, "page"))
+
+    def test_values_that_can_be_stored_still_reach_the_view(self):
+        response = self.api("get", "lives/?status=agendado")
+        self.assertEqual(response.status_code, 200, response.content)

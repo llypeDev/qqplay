@@ -107,6 +107,36 @@ def _checked_body(data: dict) -> dict:
     return data
 
 
+def _unstorable(text: str) -> bool:
+    """True for text PostgreSQL cannot store: a NUL character (psycopg refuses it
+    with a DataError, a 500), or a lone surrogate (not valid UTF-8)."""
+    if NUL in text:
+        return True
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
+def _input_refusal(kwargs: dict, query):
+    """Refuses what cannot be stored before any query runs: a path identifier (404,
+    as if no such item existed) or a query value (400, naming its field). None when
+    every value can be stored. The body is checked by _body."""
+    for value in kwargs.values():
+        if isinstance(value, str) and _unstorable(value):
+            return JsonResponse(
+                {"detail": _("Text cannot contain the NUL character."), "code": "not_found"}, status=404,
+            )
+    for key, values in query.lists():
+        if any(_unstorable(value) for value in values):
+            return JsonResponse(
+                {"detail": _("Text cannot contain the NUL character."), "code": "invalid", "field": key},
+                status=400,
+            )
+    return None
+
+
 def server_api(view):
     """Authenticate the site's server; the view gets the integration."""
 
@@ -119,6 +149,10 @@ def server_api(view):
             integration = tokens.verify_api(token)
         except tokens.TokenError as error:
             return _error(str(error), 401)
+        refusal = _input_refusal(kwargs, request.GET)
+        if refusal is not None:
+            refusal["Cache-Control"] = "no-store"
+            return refusal
         try:
             response = view(request, integration, *args, **kwargs)
         except BadBody as bad:
