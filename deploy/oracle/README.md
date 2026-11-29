@@ -171,8 +171,9 @@ transmitir:
   quadro-chave de 2 s e áudio AAC. O servidor não recodifica: os alunos
   recebem exatamente o que o OBS envia, então não exagere na taxa.
 - **Pelo navegador**: a aba "Por este navegador" transmite a câmera, ou a tela
-  com o microfone, sem instalar nada. Ela exige HTTPS, que agora o site tem. A
-  conversão roda no servidor: uma transmissão pelo navegador por vez.
+  com o microfone, sem instalar nada. Ela exige HTTPS, que agora o site tem.
+  Prefira o Chrome ou o Edge: o servidor repassa o vídeo deles sem recodificar.
+  O do Firefox é recodificado no servidor, o que ocupa mais de meio núcleo.
 
 ## Atualizar
 
@@ -214,7 +215,7 @@ A restauração está no [OPERATIONS.md](../../OPERATIONS.md#restauração).
 | | |
 |---|---|
 | Alunos numa live | o servidor só repassa o vídeo, sem recodificar; o limite tende a ser a banda, já que cada aluno recebe a taxa do OBS. Não houve teste de carga, mas a conta aponta para algumas centenas |
-| Transmissões pelo navegador | uma por vez |
+| Transmissões pelo navegador | pelo Chrome ou pelo Edge o vídeo é repassado, e cada uma ocupa cerca de 0,15 núcleo em 720p. Pelo Firefox o vídeo é recodificado, cerca de 0,6 núcleo: uma por vez |
 | Vídeos enviados | codificados um por vez, em segundo plano. As gravações do OBS, do Zoom e das lives são as mais leves: a versão mais alta é a própria gravação, copiada sem recodificar. Um vídeo de celular em 1080p, com muito movimento, é o caso mais pesado |
 | Disco | uns 150 GB livres para vídeos. Uma hora em 1080p, contando o original e as versões, ocupa de uns 2 GB (aula com slides gravada no OBS ou no Zoom) a uns 10 GB (vídeo de celular com muito movimento): de 15 a 70 horas de vídeo |
 | Tráfego | a Oracle dá 10 TB de saída por mês, umas 7.000 horas-aluno a 3 Mbps |

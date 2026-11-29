@@ -145,9 +145,21 @@ msgstr ""
 "A sua conexão não está dando conta: %(seconds)s s esperando para serem "
 "enviados."
 
-#: static/js/cast.js:435
+#: static/js/cast.js:468
 msgid "On air · %(time)s · sending %(rate)s Mbps"
 msgstr "No ar · %(time)s · enviando %(rate)s Mbps"
+
+#: static/js/cast.js:470
+msgid "On air · %(time)s · sending %(rate)s Mbps · video passed on as it is"
+msgstr "No ar · %(time)s · enviando %(rate)s Mbps · vídeo repassado sem recodificar"
+
+#: static/js/cast.js:472
+msgid ""
+"On air · %(time)s · sending %(rate)s Mbps · the server is encoding the video "
+"again"
+msgstr ""
+"No ar · %(time)s · enviando %(rate)s Mbps · o servidor está recodificando o "
+"vídeo"
 
 #: static/js/cast.js:448
 msgid "Stopping…"

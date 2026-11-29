@@ -4,7 +4,9 @@
  * screen with the microphone, using MediaRecorder, and posts one chunk a
  * second to the portal. A relay on the server turns the chunks into the same
  * RTMP stream an encoder such as OBS would send, so everything else about the
- * live (player, chat, recording) works unchanged.
+ * live (player, chat, recording) works unchanged. When the browser records
+ * H.264 (Chrome and Edge do) the relay passes the video on as it is; otherwise
+ * it encodes it again, which loads the server. The status line says which.
  *
  * Also switches between the control room's two sources (tabs) and remembers
  * the last one used.
@@ -124,6 +126,7 @@
     this.session = null;
     this.sent = [];
     this.startedAt = 0;
+    this.videoMode = "";
 
     var supported = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
     if (!window.isSecureContext) {
@@ -380,6 +383,7 @@
     this.queue = [];
     this.seq = 0;
     this.sent = [];
+    this.videoMode = "";
     this.recorder.addEventListener("dataavailable", function (event) {
       if (event.data && event.data.size) {
         self.queue.push(event.data);
@@ -425,6 +429,11 @@
           });
         }
         if (!response.ok) throw new Error("HTTP " + response.status);
+        // The chunk is in. The answer also says what the relay does with the
+        // video: "copy" or "encode", once it has seen enough to decide.
+        return response.json().then(function (payload) {
+          if (payload && payload.video) self.videoMode = payload.video;
+        }, function () {});
       }).catch(function (error) {
         if (error.final || ++attempt > MAX_RETRIES) throw error;
         return wait(500 * Math.pow(2, attempt)).then(send);
@@ -456,7 +465,13 @@
       return;
     }
     if (!this.seq) return;
-    this.say(interpolate(gettext("On air · %(time)s · sending %(rate)s Mbps"), {
+    var line = gettext("On air · %(time)s · sending %(rate)s Mbps");
+    if (this.videoMode === "copy") {
+      line = gettext("On air · %(time)s · sending %(rate)s Mbps · video passed on as it is");
+    } else if (this.videoMode === "encode") {
+      line = gettext("On air · %(time)s · sending %(rate)s Mbps · the server is encoding the video again");
+    }
+    this.say(interpolate(line, {
       time: clock(elapsed),
       rate: megabits((bytes * 8) / 5),
     }, true), "live");

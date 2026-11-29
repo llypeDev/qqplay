@@ -594,7 +594,9 @@ def live_delete(request, uid: str):
 #
 # The control room records the camera or the screen with MediaRecorder and
 # posts one chunk a second; a relay process (relay.py) turns the chunks into an
-# RTMP stream to the ingest server, as if an encoder were connected.
+# RTMP stream to the ingest server, as if an encoder were connected. The relay
+# copies the video when the browser's own is fit to be sent on and encodes it
+# otherwise, which is what loads the server; the control room is told which.
 
 CAST_SESSION = re.compile(r"[0-9a-f]{16}")
 MAX_CAST_CHUNK_BYTES = 8 * 1024 * 1024
@@ -672,7 +674,8 @@ def cast_start(request, uid: str):
 def cast_chunk(request, uid: str, session: str, seq: int):
     live = _editable(request, uid)
     folder = _cast_session(live, session)
-    state = relay.read_status(folder).get("state", "")
+    status = relay.read_status(folder)
+    state = status.get("state", "")
     if state in ("stopped", "failed") or (folder / "end").exists():
         return JsonResponse(
             {"detail": _("The stream from this browser has stopped."), "state": state or "stopped"},
@@ -688,7 +691,27 @@ def cast_chunk(request, uid: str, session: str, seq: int):
     part = folder / f"{seq:08d}.part"
     part.write_bytes(body)
     part.replace(folder / f"{seq:08d}.chunk")
-    return JsonResponse({"state": state or "starting"}, status=202)
+    video = status.get("video", "")
+    if video:
+        _log_cast_video(live, folder, video, status.get("why", ""))
+    return JsonResponse({"state": state or "starting", "video": video}, status=202)
+
+
+def _log_cast_video(live: Live, folder: Path, video: str, why: str) -> None:
+    """Say in the log, once per stream, whether its video is copied or encoded.
+
+    The relay runs detached, with nowhere to write: this is where an operator
+    finds out why a stream from a browser is keeping the processor busy.
+    """
+    noted = folder / "video.logged"
+    try:
+        noted.touch(exist_ok=False)
+    except OSError:
+        return
+    if video == "copy":
+        logger.info("live %s: the browser's video is passed on as it is", live.uid)
+    else:
+        logger.warning("live %s: the browser's video is being encoded on the server (%s)", live.uid, why or "?")
 
 
 @login_required

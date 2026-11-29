@@ -577,16 +577,25 @@ gravação.
     </td>
     <td width="50%" valign="top">
       <h4>🌐 Pelo navegador</h4>
-      <p>Na sala de controle, a aba "Por este navegador" transmite a câmera, ou a tela com o microfone, sem instalar nada. O navegador grava o vídeo em pedaços de um segundo e os envia ao portal; um processo do servidor (<code>apps/live/relay.py</code>) os converte com o ffmpeg e os entrega ao serviço <code>live</code> como se fosse o OBS, então o resto da live funciona igual.</p>
+      <p>Na sala de controle, a aba "Por este navegador" transmite a câmera, ou a tela com o microfone, sem instalar nada. O navegador grava o vídeo em pedaços de um segundo e os envia ao portal; um processo do servidor (<code>apps/live/relay.py</code>) os entrega ao serviço <code>live</code> como se fosse o OBS, então o resto da live funciona igual. O vídeo do Chrome e do Edge, que já vem em H.264, segue como chegou; o dos outros navegadores é recodificado com o ffmpeg.</p>
     </td>
   </tr>
 </table>
 
-A conversão das transmissões pelo navegador acontece no servidor, e não no
-computador de quem transmite: numa máquina de dois núcleos, conte com uma
-transmissão pelo navegador por vez. Ela exige o site em HTTPS (ou aberto como
-localhost) e funciona no Chrome, no Edge e no Firefox; no Safari não foi
-testada. Câmera e tela no mesmo quadro ainda pedem o OBS.
+O que uma transmissão pelo navegador custa ao servidor depende do navegador. O
+Chrome e o Edge enviam o vídeo em H.264, e o servidor o repassa sem
+recodificar: só o áudio é convertido. Numa máquina de dois núcleos, uma
+transmissão dessas em 720p ocupa cerca de 0,15 núcleo. O Firefox envia VP8, que
+o servidor precisa recodificar: cerca de 0,6 núcleo em 720p, em rajadas a cada
+segundo, e mais em 1080p. Conte com uma transmissão assim por vez. A sala de
+controle mostra, ao lado da taxa de envio, se o vídeo está sendo repassado ou
+recodificado, e o log do serviço `web` diz o motivo (veja
+[CPU de uma transmissão pelo navegador](OPERATIONS.md#cpu-de-uma-transmissão-pelo-navegador)).
+
+Repassado, o vídeo é o que o navegador codificou, a 2,5 Mbps em 720p e a
+4,5 Mbps em 1080p: como no OBS, o público recebe o que foi enviado. A
+transmissão pelo navegador exige o site em HTTPS (ou aberto como localhost); no
+Safari não foi testada. Câmera e tela no mesmo quadro ainda pedem o OBS.
 
 **Em produção.** Libere a porta TCP 1935 para o OBS. Sirva o HLS (porta 8080 do
 serviço `live`, caminho `/hls/`) pelo mesmo proxy HTTPS do site: com o site em
