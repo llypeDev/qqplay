@@ -7,11 +7,15 @@ Each step raises :class:`UploadRefused` with the reason, the HTTP status it
 deserves and any extra fields the answer carries, so each caller shapes its
 own JSON.
 """
+import logging
+
 from django.core.files import File
 from django.db import transaction
 from django.utils.translation import gettext as _
 
 from .models import UploadSession
+
+logger = logging.getLogger(__name__)
 
 MIN_CHUNK = 1024 * 1024
 MAX_CHUNK = 32 * 1024 * 1024
@@ -120,3 +124,21 @@ def attach(session: UploadSession, media) -> None:
 def discard(session: UploadSession) -> None:
     """The bytes now live with the media item; the part file is a duplicate."""
     session.discard_part()
+
+
+def queue_processing(media_pk) -> None:
+    """Start the encoder on a media item. It is called once the completion has
+    committed (transaction.on_commit), by the browser's routes and the school's API.
+    If the queue refuses the job, the item is marked failed with the reason, so a
+    new upload may replace it."""
+    from apps.media.models import Media
+    from apps.media.tasks import process_media
+
+    try:
+        process_media.delay(str(media_pk))
+    except Exception:  # noqa: BLE001 - whatever the broker raised, the item must not stay pending
+        logger.exception("media %s could not be queued for processing", media_pk)
+        Media.objects.filter(pk=media_pk).update(
+            state=Media.State.FAILED,
+            failure_reason=_("The file arrived, but it could not be queued for processing: send it again."),
+        )

@@ -2,12 +2,14 @@
 import shutil
 import uuid
 from pathlib import Path
+from unittest import mock
 
 from django.conf import settings
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from apps.media.models import Media
+from apps.media.tasks import process_media
 from apps.users.models import User
 
 from .models import UploadSession
@@ -244,3 +246,58 @@ class ResumeAndHousekeepingTests(TestCase):
         self.assertEqual(purge(24), 1)
         self.assertFalse(UploadSession.objects.filter(pk=old["id"]).exists())
         self.assertTrue(UploadSession.objects.filter(pk=fresh["id"]).exists())
+
+
+class BrowserQueueTests(TestCase):
+    """The browser's completion queues the encoder once the completion commits, and a
+    queue that refuses the job leaves the item failed with the reason, as the API does."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.user = User.objects.create_user(email="fila@example.com", password="x" * 20)
+        self.client.force_authenticate(self.user)
+        self.tmp = Path(settings.BASE_DIR) / ".test-media" / uuid.uuid4().hex
+        self.override = override_settings(MEDIA_ROOT=str(self.tmp), CELERY_TASK_ALWAYS_EAGER=False)
+        self.override.enable()
+
+    def tearDown(self):
+        self.override.disable()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def finished_session(self):
+        started = self.client.post(
+            "/api/v1/uploads/", {"filename": "aula.mp4", "total_size": CHUNK, "chunk_size": CHUNK}, format="json",
+        )
+        self.assertEqual(started.status_code, 201, started.content)
+        session = started.json()["id"]
+        sent = self.client.put(
+            f"/api/v1/uploads/{session}/chunk/?index=0", data=b"x" * CHUNK, content_type="application/octet-stream",
+        )
+        self.assertEqual(sent.status_code, 200, sent.content)
+        return session
+
+    def complete(self, session):
+        return self.client.post(f"/api/v1/uploads/{session}/complete/", {"title": "Aula"}, format="json")
+
+    def test_the_encoder_is_queued_only_once_the_completion_commits(self):
+        session = self.finished_session()
+        with mock.patch.object(process_media, "delay") as delay:
+            with self.captureOnCommitCallbacks(execute=False) as commits:
+                response = self.complete(session)
+            self.assertEqual(response.status_code, 201, response.content)
+            delay.assert_not_called()  # nothing is queued before the transaction commits
+            self.assertTrue(commits, "the queueing waits for the commit")
+            for callback in commits:
+                callback()
+        media = Media.objects.get(uid=response.json()["media_uid"])
+        delay.assert_called_once_with(str(media.pk))
+
+    def test_a_queue_that_refuses_the_job_leaves_the_item_failed_with_the_reason(self):
+        session = self.finished_session()
+        with mock.patch.object(process_media, "delay", side_effect=ConnectionError("broker down")), \
+                self.captureOnCommitCallbacks(execute=True):
+            response = self.complete(session)
+        self.assertEqual(response.status_code, 201, response.content)
+        media = Media.objects.get(uid=response.json()["media_uid"])
+        self.assertEqual(media.state, Media.State.FAILED)
+        self.assertTrue(media.failure_reason, "the item says why it failed")

@@ -496,21 +496,6 @@ def _renew(media: Media, upload: ApiUpload) -> None:
     media.save()
 
 
-def _queue_processing(media_pk) -> None:
-    """Start the encoder on a media item. If the queue refuses the job, the item
-    is marked failed with the reason, so a new upload may replace it (see _renew)."""
-    from apps.media.tasks import process_media
-
-    try:
-        process_media.delay(str(media_pk))
-    except Exception:  # noqa: BLE001 - whatever the broker raised, the item must not stay pending
-        logger.exception("media %s could not be queued for processing", media_pk)
-        Media.objects.filter(pk=media_pk).update(
-            state=Media.State.FAILED,
-            failure_reason=_("The file arrived, but it could not be queued for processing: send it again."),
-        )
-
-
 @_api
 def upload_complete(request, integration, upload_id):
     if request.method != "POST":
@@ -535,8 +520,8 @@ def upload_complete(request, integration, upload_id):
     services.discard(upload.session)
 
     # Queued once the completion is committed; a queue that refuses the job marks
-    # the item failed, so it is not left pending for good (see _queue_processing).
-    transaction.on_commit(lambda: _queue_processing(media.pk))
+    # the item failed, so it is not left pending for good (services.queue_processing).
+    transaction.on_commit(lambda: services.queue_processing(media.pk))
     media.refresh_from_db()
     # The school's playlists that list this item join it now (school_events.py).
     from .school_events import media_arrived

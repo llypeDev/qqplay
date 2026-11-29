@@ -219,7 +219,6 @@ Decisões tomadas. Quem discordar muda o código e os testes juntos:
 | Pendência | Por que importa | Como fechar |
 | --- | --- | --- |
 | Não rodou em PostgreSQL | A unicidade de `ContentRef` e o `select_for_update` das corridas só foram exercitados com SQLite, que ignora a trava. As corridas são simuladas nos testes, fazendo a primeira busca voltar vazia | Subir a stack de produção e mandar o mesmo `external_id` em paralelo |
-| `process_media` no envio do navegador sem `on_commit` | A API de conteúdo já espera o commit (com teste). O envio do navegador (`apps/uploader/views.py`) ainda chama `delay` depois da transação: se o broker cair nesse instante, o item fica `pending` e nada o recupera | Trocar por `transaction.on_commit`, como na API, e varrer itens `pending` antigos |
 | Limpeza antes do commit na substituição | Os arquivos do item `failed` são apagados antes do novo envio ser gravado. Se o envio falhar depois, o item fica `failed` sem arquivo, e só um novo envio resolve | Mover a limpeza para depois do commit, em uma pasta com nome de geração |
 | Trava das partes só provada em SQLite | O teste da corrida de partes intercala dois pedidos na mesma thread. O `select_for_update` de verdade, com dois processos, só se prova em PostgreSQL | Mandar a mesma parte em paralelo contra a stack de produção |
 | Playlist sem limite de itens | O `PUT` aceita a lista inteira, sem teto | Fixar um limite (por exemplo 500) se a escola mandar listas grandes |

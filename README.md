@@ -1258,6 +1258,8 @@ escola pode reenviar depois de uma falha. Usa o mesmo token de `"scope": "api"`
 da seção acima e age em nome do dono da integração. Tudo o que é criado aqui
 é privado.
 
+Mídia de lição tem `external_id` no formato do contrato: `media:<id da mídia na Escola>`. É esse prefixo que a lição do curso usa para apontar a mídia (`media_id`): a reconstrução das playlists de curso e de trilha só associa mídias com o prefixo `media:`. Uma mídia com outro `external_id` fica no portal, mas não entra em playlist da Escola.
+
 | | Endereço (`/api/integrations/v1/…`) | |
 | --- | --- | --- |
 | `POST` | `media/uploads/` | começa o envio de um arquivo: `external_id`, `kind` (`video`, `audio` ou `document`, que é PDF), `title`, `description`, `filename`, `total_size` (até 4 GB), `chunk_size` (de 1 a 32 MB, padrão 5 MB). Responde `upload_id` |
@@ -1274,8 +1276,8 @@ da seção acima e age em nome do dono da integração. Tudo o que é criado aqu
 | `PUT` | `lives/by-ref/<external_id>/` | `title`, `description`, `scheduled_for`, `classes`, `chat`, `record`. Sempre privada: `visibility`, se vier, tem de ser `private` (outro valor dá 400), e a gravação também é privada. Campo omitido volta ao padrão. Responde a live com o servidor e a chave do OBS: 201 na criação, 200 na atualização |
 | `GET` `DELETE` | `lives/by-ref/<external_id>/` | lê ou apaga. Apagar uma live no ar dá 409 |
 
-Erros vêm em JSON como `{"code": "…", "message": "…"}`, com `field` quando for
-validação. Os códigos são `invalid` (400), `bad_json` (400, o corpo não é um
+As rotas novas respondem erros como `{"code": "…", "message": "…", "field": "…"}`, com `field` quando for
+validação. As rotas antigas de `api.py` (lives e vídeos) respondem `{"detail": "…", "code": "…"}`, com `field` quando houver. Os códigos são `invalid` (400), `bad_json` (400, o corpo não é um
 objeto JSON), `incomplete` (400), `refused` (400, o envio foi recusado), `completed`
 (400), `out_of_order` (409), `exists` (409, com a mídia que já existe), `on_air`
 (409), `invalid_items` e `duplicate_items` (400, com as listas), `too_large` (413),
@@ -1287,7 +1289,7 @@ A mídia tem `id`, `external_id`, `kind`, `title`, `description`, `state`
 `visibility`, `created_at` e `embed_url`.
 
 ```json
-{"media": {"id": "k2x9m4q7", "external_id": "curso-3-aula-1", "kind": "video",
+{"media": {"id": "k2x9m4q7", "external_id": "media:m-1f3", "kind": "video",
            "title": "Aula 1", "state": "pending", "visibility": "private",
            "duration": 0.0, "embed_url": "https://SEU_PORTAL/embed/k2x9m4q7/"}}
 ```
@@ -1296,7 +1298,7 @@ A mídia tem `id`, `external_id`, `kind`, `title`, `description`, `state`
 # 1. começa o envio
 curl -X POST https://SEU_PORTAL/api/integrations/v1/media/uploads/ \
   -H "Authorization: Bearer $QQPLAY_API_TOKEN" -H "Content-Type: application/json" \
-  -d '{"external_id": "curso-3-aula-1", "kind": "video", "title": "Aula 1", "filename": "aula1.mp4", "total_size": 10485760}'
+  -d '{"external_id": "media:m-1f3", "kind": "video", "title": "Aula 1", "filename": "aula1.mp4", "total_size": 10485760}'
 # 201 {"upload_id": "3f1c…", "chunk_size": 5242880, "next_index": 0}
 
 # 2. envia cada parte, em ordem

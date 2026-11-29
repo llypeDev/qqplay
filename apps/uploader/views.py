@@ -150,12 +150,11 @@ class CompleteUploadView(APIView):
                 category=category,
             )
             services.attach(session, media)
+            # Queued once the completion commits; a queue that refuses the job marks
+            # the item failed, so it is not left pending (services.queue_processing).
+            transaction.on_commit(lambda: services.queue_processing(media.pk))
 
         services.discard(session)
-
-        from apps.media.tasks import process_media
-
-        process_media.delay(str(media.pk))
         media.refresh_from_db(fields=["state"])
 
         return Response(
