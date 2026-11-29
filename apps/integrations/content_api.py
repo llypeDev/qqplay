@@ -144,7 +144,7 @@ def _contained(view):
 
 def _api(view):
     """A content route: the school's token, then the JSON guarantees above."""
-    return server_api(_contained(view))
+    return server_api(_contained(view), refuse_input=False)
 
 
 # -- values -----------------------------------------------------------------
@@ -492,6 +492,7 @@ def _renew(media: Media, upload: ApiUpload) -> None:
     media.visibility = Media.Visibility.PRIVATE
     media.state = Media.State.PENDING
     media.failure_reason = ""
+    media.redispatched_at = None  # a new file starts its own window in the sweep (uploader/tasks.py)
     media.published_at = None
     media.save()
 
@@ -513,20 +514,22 @@ def upload_complete(request, integration, upload_id):
         message = _("The file is not a PDF: it does not start with %PDF-.")
         _refuse(upload, message)
         return _coded("invalid", message, 400, field="kind")
+    from .school_events import media_arrived
+
     try:
-        media = _store(integration, upload)
+        with transaction.atomic():
+            media = _store(integration, upload)
+            # Queued once the completion commits. A queue that refuses the job marks
+            # the item failed; a queue that loses it leaves the item pending, and the
+            # sweep of uploader.requeue_stuck_media queues it once more (see there).
+            transaction.on_commit(lambda: services.queue_processing(media.pk))
+            # The arrival and what it owes (the school's playlists that list it, see
+            # school_events.media_arrived) commit together.
+            media_arrived(integration, upload.external_id)
     except _Taken as taken:
         return _exists(integration, taken.media, upload.external_id)
     services.discard(upload.session)
-
-    # Queued once the completion is committed; a queue that refuses the job marks
-    # the item failed, so it is not left pending for good (services.queue_processing).
-    transaction.on_commit(lambda: services.queue_processing(media.pk))
     media.refresh_from_db()
-    # The school's playlists that list this item join it now (school_events.py).
-    from .school_events import media_arrived
-
-    media_arrived(integration, upload.external_id)
     return JsonResponse({"media": _media_out(media, upload.external_id, integration)}, status=201)
 
 

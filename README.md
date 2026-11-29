@@ -1001,7 +1001,7 @@ integração travada na transação.
   curso sai das trilhas. Entram as lições de vídeo, áudio e
   PDF, na ordem de `position`. Cada lição aponta para a mídia da Escola
   (`media:<media_id>`); uma mídia que ainda não chegou fica de fora e entra
-  sozinha quando o envio termina. Lição de texto e prova não entram.
+  sozinha depois que o envio termina, numa tarefa; se ela falhar, uma varredura a cada 10 minutos refaz até a playlist acompanhar a mídia. Lição de texto e prova não entram.
 - **Trilha:** a playlist privada `path:<id>` (título "Trilha: <título>") tem as
   mídias dos cursos na ordem das etapas e, dentro de cada etapa, na ordem de
   `course_ids`, cada mídia uma vez. Trilha apagada: a playlist vai, as mídias
@@ -1333,6 +1333,7 @@ curl -X PUT https://SEU_PORTAL/api/integrations/v1/playlists/by-ref/curso-3/ \
   mesmo do mesmo dono. As rotas por `external_id` só alcançam os objetos da
   própria integração.
 - Um envio que não termina é apagado em 24 horas.
+- Mídia que fica `pending` sem começar a ser processada (a fila aceitou o pedido e perdeu a mensagem) é enfileirada de novo depois de 30 minutos parada; se ainda não começou 30 minutos depois, vira `failed` com o motivo. A varredura roda a cada 10 minutos.
 
 </details>
 

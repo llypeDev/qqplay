@@ -137,8 +137,16 @@ def _input_refusal(kwargs: dict, query):
     return None
 
 
-def server_api(view):
-    """Authenticate the site's server; the view gets the integration."""
+def server_api(view=None, *, refuse_input: bool = True):
+    """Authenticate the site's server; the view gets the integration.
+
+    With refuse_input (the old routes), text in the path and the query that PostgreSQL
+    cannot store is refused before any query (_input_refusal). The content routes pass
+    False: they answer such text themselves, as 400 (content_api._contained).
+    """
+    if view is None:
+        return lambda inner: server_api(inner, refuse_input=refuse_input)
+
 
     @csrf_exempt
     @wraps(view)
@@ -149,7 +157,7 @@ def server_api(view):
             integration = tokens.verify_api(token)
         except tokens.TokenError as error:
             return _error(str(error), 401)
-        refusal = _input_refusal(kwargs, request.GET)
+        refusal = _input_refusal(kwargs, request.GET) if refuse_input else None
         if refusal is not None:
             refusal["Cache-Control"] = "no-store"
             return refusal

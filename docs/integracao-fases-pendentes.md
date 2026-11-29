@@ -205,7 +205,7 @@ Decisões tomadas. Quem discordar muda o código e os testes juntos:
 - Corpo que não é um objeto JSON é recusado com 400 `bad_json`, nas rotas novas
   e nas de `api.py`. Antes, um `PATCH` com corpo quebrado respondia 200 sem mudar
   nada. Texto com o caractere NUL é recusado (o PostgreSQL responderia 500).
-- A mídia que chega da Escola entra nas playlists numa tarefa (`rebuild_school_playlists`), enfileirada quando o envio confirma. A resposta do envio não espera a reconstrução. Se a fila recusar a tarefa, a reconstrução roda na própria requisição, para a playlist acompanhar a mídia.
+- A mídia que chega da Escola entra nas playlists numa tarefa (`rebuild_school_playlists`), enfileirada quando o envio confirma. A resposta do envio não espera a reconstrução. Se a fila recusar a tarefa, a reconstrução roda na própria requisição, para a playlist acompanhar a mídia. A dívida fica marcada na mesma transação da chegada (`SchoolRebuild`) e só sai depois de uma reconstrução bem-sucedida: a tarefa tem seis novas tentativas com espera exponencial (30 s a 30 min), e a varredura `integrations.sweep_school_rebuilds`, a cada 10 minutos, refaz o que ainda estiver marcado há mais de 5 minutos.
 - Qualquer falha das rotas novas volta em JSON (`server_error`, 500, sem detalhe
   técnico), nunca na página de erro do Django.
 - Cada parte do envio tem `chunk_size` bytes, exceto a última. A ordem é

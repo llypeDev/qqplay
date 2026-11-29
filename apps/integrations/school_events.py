@@ -72,6 +72,7 @@ from .models import (
     SchoolCourseVersion,
     SchoolPath,
     SchoolReceipt,
+    SchoolRebuild,
     SchoolRevision,
 )
 
@@ -582,11 +583,17 @@ def families_using_media(integration, school_media_id: str) -> set[str]:
 
 
 def media_arrived(integration, external_id: str) -> None:
-    """A media item of the school finished arriving on the platform (content_api):
-    once the completion commits, a task rebuilds the playlists that list it, so
-    it joins them. The upload's answer does not wait for the rebuild."""
+    """A media item of the school finished arriving on the platform (content_api).
+    What it owes is written in the arrival's own transaction (SchoolRebuild): the
+    playlists that list it must follow it. The task that does it is queued once
+    the transaction commits, so the upload's answer does not wait for it. If the
+    queue loses the message or the task fails, the mark stays and the periodic
+    sweep does the rebuild."""
     if not external_id.startswith(MEDIA_PREFIX):
         return
+    SchoolRebuild.objects.update_or_create(
+        integration=integration, external_id=external_id, defaults={"requested_at": timezone.now()},
+    )
     transaction.on_commit(lambda: _queue_rebuild(integration.pk, external_id))
 
 

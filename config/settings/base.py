@@ -190,6 +190,20 @@ CELERY_BEAT_SCHEDULE = {
         "schedule": 60 * 60,
         "options": {"expires": 30 * 60},
     },
+    # School playlists still owed after a few minutes (the rebuild failed, or its
+    # message was lost) are rebuilt again (integrations/tasks.py).
+    "sweep-school-rebuilds": {
+        "task": "integrations.sweep_school_rebuilds",
+        "schedule": 10 * 60,
+        "options": {"expires": 9 * 60},
+    },
+    # Media still pending long after its completion is queued once more, then
+    # failed with the reason (uploader/tasks.py).
+    "requeue-stuck-media": {
+        "task": "uploader.requeue_stuck_media",
+        "schedule": 10 * 60,
+        "options": {"expires": 9 * 60},
+    },
 }
 
 #: Unfinished chunked uploads older than this are removed by the purge task.

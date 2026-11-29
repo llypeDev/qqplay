@@ -150,8 +150,10 @@ class CompleteUploadView(APIView):
                 category=category,
             )
             services.attach(session, media)
-            # Queued once the completion commits; a queue that refuses the job marks
-            # the item failed, so it is not left pending (services.queue_processing).
+            # Queued once the completion commits. A queue that refuses the job marks the
+            # item failed at once. A queue that accepts it and then loses the message
+            # leaves the item pending: uploader.requeue_stuck_media queues it once more
+            # after STUCK_AFTER, and fails it if it still does not start (uploader/tasks.py).
             transaction.on_commit(lambda: services.queue_processing(media.pk))
 
         services.discard(session)

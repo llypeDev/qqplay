@@ -1,11 +1,13 @@
 """Chunked upload behaviour."""
 import shutil
 import uuid
+from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
 from django.conf import settings
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.media.models import Media
@@ -13,6 +15,7 @@ from apps.media.tasks import process_media
 from apps.users.models import User
 
 from .models import UploadSession
+from .tasks import requeue_stuck_media
 
 CHUNK = 1024 * 1024  # 1 MB: the smallest size the API accepts
 
@@ -301,3 +304,73 @@ class BrowserQueueTests(TestCase):
         media = Media.objects.get(uid=response.json()["media_uid"])
         self.assertEqual(media.state, Media.State.FAILED)
         self.assertTrue(media.failure_reason, "the item says why it failed")
+
+
+class StuckMediaTests(TestCase):
+    """A pending item that its queue lost is queued once more after STUCK_AFTER, and
+    failed with the reason if it still does not start a window later. Items that
+    are young, already started or ready are left alone."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(email="parada@example.com", password="x" * 20)
+
+    def media(self, state=Media.State.PENDING, idle_minutes=31, redispatched_minutes=None):
+        item = Media.objects.create(
+            owner=self.user, title="Aula", kind=Media.Kind.VIDEO, state=state,
+            visibility=Media.Visibility.PRIVATE,
+        )
+        # update() bypasses auto_now, so the age is what the sweep sees
+        Media.objects.filter(pk=item.pk).update(
+            updated_at=timezone.now() - timedelta(minutes=idle_minutes),
+            redispatched_at=None if redispatched_minutes is None
+            else timezone.now() - timedelta(minutes=redispatched_minutes),
+        )
+        return item
+
+    def test_a_pending_item_idle_for_the_window_is_queued_once_more(self):
+        item = self.media()
+        with mock.patch.object(process_media, "delay") as delay, self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(requeue_stuck_media(), 1)
+        delay.assert_called_once_with(str(item.pk))
+        item.refresh_from_db()
+        self.assertEqual(item.state, Media.State.PENDING)
+        self.assertIsNotNone(item.redispatched_at)
+
+    def test_a_second_sweep_in_the_same_window_queues_nothing_more(self):
+        item = self.media()
+        with mock.patch.object(process_media, "delay") as delay, self.captureOnCommitCallbacks(execute=True):
+            requeue_stuck_media()
+            self.assertEqual(requeue_stuck_media(), 0)
+        delay.assert_called_once()
+        item.refresh_from_db()
+        self.assertEqual(item.state, Media.State.PENDING)
+
+    def test_an_item_still_pending_a_window_after_its_requeue_fails_with_the_reason(self):
+        item = self.media(redispatched_minutes=31)
+        with mock.patch.object(process_media, "delay") as delay, self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(requeue_stuck_media(), 1)
+        delay.assert_not_called()
+        item.refresh_from_db()
+        self.assertEqual(item.state, Media.State.FAILED)
+        self.assertIn("queued again", item.failure_reason)
+
+    def test_a_refused_requeue_fails_the_item_at_once(self):
+        item = self.media()
+        with mock.patch.object(process_media, "delay", side_effect=ConnectionError("broker down")), \
+                self.captureOnCommitCallbacks(execute=True):
+            requeue_stuck_media()
+        item.refresh_from_db()
+        self.assertEqual(item.state, Media.State.FAILED)
+        self.assertTrue(item.failure_reason)
+
+    def test_young_started_and_ready_items_are_left_alone(self):
+        young = self.media(idle_minutes=5)
+        started = self.media(state=Media.State.PROCESSING)
+        ready = self.media(state=Media.State.READY)
+        with mock.patch.object(process_media, "delay") as delay, self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(requeue_stuck_media(), 0)
+        delay.assert_not_called()
+        for item, state in ((young, Media.State.PENDING), (started, Media.State.PROCESSING),
+                            (ready, Media.State.READY)):
+            item.refresh_from_db()
+            self.assertEqual((item.state, item.redispatched_at), (state, None))

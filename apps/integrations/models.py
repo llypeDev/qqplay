@@ -656,3 +656,27 @@ class SchoolPath(models.Model):
 
     def __str__(self) -> str:
         return f"{self.title} ({self.integration})"
+
+
+class SchoolRebuild(models.Model):
+    """A rebuild of the school's playlists that is still owed: a media item of the
+    school arrived, and the playlists that list it must follow. It is written in the
+    arrival's own transaction and removed only once a rebuild has succeeded, so a
+    task that failed, or a message the queue lost, leaves it for the periodic sweep
+    (tasks.sweep_school_rebuilds)."""
+
+    integration = models.ForeignKey(
+        Integration, on_delete=models.CASCADE, related_name="school_rebuilds", verbose_name=_("integration"),
+    )
+    external_id = models.CharField(max_length=200, verbose_name=_("id on the school's side"))
+    requested_at = models.DateTimeField(default=timezone.now, db_index=True, verbose_name=_("requested at"))
+
+    class Meta:
+        verbose_name = _("school rebuild")
+        verbose_name_plural = _("school rebuilds")
+        constraints = [
+            models.UniqueConstraint(fields=["integration", "external_id"], name="one_school_rebuild_per_media"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.external_id} ({self.integration})"

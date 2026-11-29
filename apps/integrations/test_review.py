@@ -8,6 +8,7 @@ import shutil
 import tempfile
 import time
 import uuid
+from datetime import timedelta
 from unittest import mock
 
 from django.test import override_settings
@@ -18,8 +19,8 @@ from apps.media.models import Media
 from apps.media.tasks import process_media
 
 from . import tokens
-from .models import ContentRef, ExternalIdentity
-from .tasks import rebuild_school_playlists
+from .models import ContentRef, ExternalIdentity, SchoolRebuild
+from .tasks import rebuild_school_playlists, sweep_school_rebuilds
 from .tests import IntegrationTestCase
 
 MB = 1024 * 1024
@@ -91,6 +92,17 @@ class ReviewTestCase(IntegrationTestCase):
             "total_size": 2 * MB, "chunk_size": MB,
         })
         return started
+
+    def finish_upload(self, external_id):
+        started = self.upload(external_id)
+        self.assertEqual(started.status_code, 201, started.content)
+        upload_id = started.json()["upload_id"]
+        for index in (0, 1):
+            part = b"a" * MB
+            sent = self.api("put", f"media/uploads/{upload_id}/chunk/?index={index}", raw=part,
+                            content_type="application/octet-stream")
+            self.assertEqual(sent.status_code, 200, sent.content)
+        return self.api("post", f"media/uploads/{upload_id}/complete/")
 
 
 class BodyTests(ReviewTestCase):
@@ -262,17 +274,6 @@ class TrainingTests(ReviewTestCase):
 
 
 class ProcessingTests(ReviewTestCase):
-    def finish_upload(self, external_id):
-        started = self.upload(external_id)
-        self.assertEqual(started.status_code, 201, started.content)
-        upload_id = started.json()["upload_id"]
-        for index in (0, 1):
-            part = b"a" * MB
-            sent = self.api("put", f"media/uploads/{upload_id}/chunk/?index={index}", raw=part,
-                            content_type="application/octet-stream")
-            self.assertEqual(sent.status_code, 200, sent.content)
-        return self.api("post", f"media/uploads/{upload_id}/complete/")
-
     def test_a_queue_that_refuses_the_job_marks_the_item_failed(self):
         with mock.patch.object(process_media, "delay", side_effect=ConnectionError("broker down")), \
                 self.captureOnCommitCallbacks(execute=True):
@@ -359,3 +360,89 @@ class OldRouteInputTests(ReviewTestCase):
     def test_values_that_can_be_stored_still_reach_the_view(self):
         response = self.api("get", "lives/?status=agendado")
         self.assertEqual(response.status_code, 200, response.content)
+
+
+class RebuildDurabilityTests(ReviewTestCase):
+    """What a school media item owes its playlists is kept until a rebuild succeeds:
+    the mark is written with the arrival, a failing task keeps it and is retried with
+    backoff, the periodic sweep rebuilds what is still owed, and a rebuild run twice
+    changes nothing."""
+
+    def arrive(self, external_id):
+        """The school's course uses the item, which arrives with its completion."""
+        self.send("course.upserted", self.course("f-v1", "f", 1, "published", [self.lesson("l1", 1, "dura")]))
+        with mock.patch.object(process_media, "delay"), \
+                mock.patch.object(rebuild_school_playlists, "delay") as rebuild:
+            with self.captureOnCommitCallbacks(execute=False) as commits:
+                response = self.finish_upload(external_id)
+            self.assertEqual(response.status_code, 201, response.content)
+            self.assertTrue(SchoolRebuild.objects.filter(integration=self.integration,
+                                                         external_id=external_id).exists(),
+                            "the mark is written with the arrival, before the queue runs")
+            for callback in commits:
+                callback()
+        self.assertEqual(rebuild.call_count, 1)
+
+    def mark(self, external_id):
+        return SchoolRebuild.objects.filter(integration=self.integration, external_id=external_id)
+
+    def test_a_failing_rebuild_keeps_its_mark_and_the_playlist_is_untouched(self):
+        self.arrive("media:dura")
+        with mock.patch("apps.integrations.school_events.rebuild_for_media", side_effect=RuntimeError("down")):
+            with self.assertRaises(RuntimeError):
+                rebuild_school_playlists(self.integration.pk, "media:dura")
+        self.assertTrue(self.mark("media:dura").exists(), "a failed rebuild owes the playlists still")
+        self.assertEqual(self.items("course:f"), [])
+
+    def test_a_failing_rebuild_is_retried_with_backoff_then_left_for_the_sweep(self):
+        self.assertEqual((rebuild_school_playlists.max_retries, rebuild_school_playlists.retry_backoff,
+                          rebuild_school_playlists.retry_backoff_max), (6, 30, 30 * 60))
+        self.arrive("media:dura")
+        with mock.patch("apps.integrations.school_events.rebuild_for_media", side_effect=RuntimeError("down")) as run:
+            result = rebuild_school_playlists.apply(args=(self.integration.pk, "media:dura"))
+        self.assertEqual(run.call_count, 7, "the first try and six retries")
+        self.assertEqual(result.state, "FAILURE")
+        self.assertTrue(self.mark("media:dura").exists())
+
+    def test_the_sweep_rebuilds_what_is_owed_and_clears_the_mark(self):
+        self.arrive("media:dura")
+        self.assertEqual(self.items("course:f"), [], "the queue has not run the rebuild yet")
+        self.mark("media:dura").update(requested_at=timezone.now() - timedelta(minutes=10))
+        self.assertEqual(sweep_school_rebuilds(), 1)
+        self.assertEqual(self.items("course:f"), ["media:dura"])
+        self.assertFalse(self.mark("media:dura").exists())
+
+    def test_a_rebuild_run_twice_changes_nothing(self):
+        self.arrive("media:dura")
+        self.assertEqual(rebuild_school_playlists(self.integration.pk, "media:dura"), "rebuilt")
+        before = self.items("course:f")
+        self.assertEqual(rebuild_school_playlists(self.integration.pk, "media:dura"), "nothing owed")
+        self.assertEqual(sweep_school_rebuilds(), 0)
+        self.assertEqual(self.items("course:f"), before)
+        self.assertEqual(before, ["media:dura"])
+
+    def test_a_recent_mark_is_left_for_the_queue(self):
+        self.arrive("media:dura")
+        self.assertEqual(sweep_school_rebuilds(), 0)
+        self.assertTrue(self.mark("media:dura").exists())
+        self.assertEqual(self.items("course:f"), [])
+
+
+class RenewedItemTests(ReviewTestCase):
+    def test_a_failed_item_renewed_by_a_new_file_starts_a_new_window_in_the_sweep(self):
+        from types import SimpleNamespace
+
+        from . import content_api
+
+        media = self.make_media("renovada")
+        Media.objects.filter(pk=media.pk).update(
+            state=Media.State.FAILED, redispatched_at=timezone.now() - timedelta(hours=2),
+        )
+        media.refresh_from_db()
+        upload = SimpleNamespace(
+            title="Nova", description="", kind=Media.Kind.VIDEO,
+            session=SimpleNamespace(filename="nova.mp4", total_size=2 * MB),
+        )
+        content_api._renew(media, upload)
+        media.refresh_from_db()
+        self.assertEqual((media.state, media.redispatched_at), (Media.State.PENDING, None))
