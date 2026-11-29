@@ -37,19 +37,19 @@ IDLE_SECONDS = 15
 #: stream for good.
 GAP_SECONDS = 4
 PROBE_CHUNKS = 5
-PROBE_BYTES = 2 * 1024 * 1024
 PROBE_WAIT_SECONDS = 4.5
 STATUS = "status.json"
 
 
-def command(ffmpeg: str, target: str, *, copy_video: bool = False) -> list[str]:
+def command(ffmpeg: str, target: str, *, copy_video: bool = False, preset=relay_probe.HD) -> list[str]:
     video = ["-c:v", "copy"] if copy_video else [
-        # At most 1280 pixels wide, even sizes, a steady 30 frames a second.
-        "-vf", "scale='trunc(min(1280,iw)/2)*2':-2,fps=30",
+        "-vf", f"fps=30,scale=w='min(iw,{preset.width})':h='min(ih,{preset.height})':"
+               "force_original_aspect_ratio=decrease:force_divisible_by=2",
         "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
         "-profile:v", "main", "-pix_fmt", "yuv420p",
         "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
-        "-b:v", "2500k", "-maxrate", "2800k", "-bufsize", "5000k",
+        "-b:v", f"{preset.bitrate_kbps}k", "-maxrate", f"{preset.maxrate_kbps}k",
+        "-bufsize", f"{preset.bitrate_kbps * 2}k",
     ]
     return [
         ffmpeg, "-hide_banner", "-loglevel", "warning", "-y",
@@ -90,7 +90,7 @@ def _next_waiting(folder: Path, expected: int):
     return min(later) if later else None
 
 
-def _startup_sample(folder: Path) -> tuple[deque[bytes], bool]:
+def _startup_sample(folder: Path, preset=relay_probe.HD) -> tuple[deque[bytes], bool]:
     """Retain the exact bytes we inspect until the main loop sends them."""
     pending = deque()
     ffprobe = shutil.which("ffprobe")
@@ -98,7 +98,7 @@ def _startup_sample(folder: Path) -> tuple[deque[bytes], bool]:
         return pending, False
 
     deadline = time.monotonic() + PROBE_WAIT_SECONDS
-    remaining = PROBE_BYTES
+    remaining = preset.sample_bytes
     # Each posted file is one recorder timeslice. Keep a contiguous prefix
     # only, and let the main loop handle gaps and wait for subsequent chunks.
     while len(pending) < PROBE_CHUNKS and remaining and time.monotonic() < deadline:
@@ -121,7 +121,7 @@ def _startup_sample(folder: Path) -> tuple[deque[bytes], bool]:
         pending.append(data)
         remaining -= len(data)
 
-    return pending, bool(pending) and relay_probe.can_copy(ffprobe, b"".join(pending))
+    return pending, bool(pending) and relay_probe.can_copy(ffprobe, b"".join(pending), preset)
 
 
 def _log_tail(folder: Path) -> str:
@@ -132,7 +132,7 @@ def _log_tail(folder: Path) -> str:
     return " / ".join(lines[-3:])[-300:]
 
 
-def run(folder: Path, target: str) -> int:
+def run(folder: Path, target: str, preset=relay_probe.HD) -> int:
     folder = Path(folder)
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -153,9 +153,9 @@ def run(folder: Path, target: str) -> int:
                     if process is None:
                         copy_video = False
                         if expected == 0:
-                            pending, copy_video = _startup_sample(folder)
+                            pending, copy_video = _startup_sample(folder, preset)
                         process = subprocess.Popen(
-                            command(ffmpeg, target, copy_video=copy_video),
+                            command(ffmpeg, target, copy_video=copy_video, preset=preset),
                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log,
                         )
                     data = pending.popleft() if pending else chunk.read_bytes()
@@ -208,12 +208,12 @@ def run(folder: Path, target: str) -> int:
     return 0 if reason != "failed" else 1
 
 
-def spawn(folder: Path, target: str) -> None:
+def spawn(folder: Path, target: str, preset=relay_probe.HD) -> None:
     """Run the relay detached: the caller returns at once and the relay does
     not become a zombie of the web process when it ends (double fork)."""
     if not hasattr(os, "fork"):  # pragma: no cover - not a Linux host
         subprocess.Popen([sys.executable, "-m", "apps.live.relay", "run", "--dir", str(folder),
-                          "--target", target], start_new_session=True)
+                          "--target", target, "--height", str(preset.height)], start_new_session=True)
         return
     child = os.fork()
     if child:
@@ -226,18 +226,19 @@ def spawn(folder: Path, target: str) -> None:
     for stream in (0, 1, 2):
         os.dup2(devnull, stream)
     try:
-        code = run(folder, target)
+        code = run(folder, target, preset)
     except Exception as exc:  # noqa: BLE001 - the web process reads the status
         write_status(folder, "failed", reason="failed", error=f"{type(exc).__name__}: {exc}"[:300])
         code = 1
     os._exit(code)
 
 
-def start(folder: Path, target: str, cwd: Path) -> None:
+def start(folder: Path, target: str, cwd: Path, *, height: int = 720) -> None:
     """Start a detached relay from the web process."""
     write_status(folder, "starting")
     subprocess.run(
-        [sys.executable, "-m", "apps.live.relay", "spawn", "--dir", str(folder), "--target", target],
+        [sys.executable, "-m", "apps.live.relay", "spawn", "--dir", str(folder),
+         "--target", target, "--height", str(height)],
         cwd=str(cwd),
         check=True,
         timeout=15,
@@ -276,11 +277,13 @@ def main(argv=None) -> int:
     parser.add_argument("mode", choices=["spawn", "run"])
     parser.add_argument("--dir", required=True)
     parser.add_argument("--target", required=True)
+    parser.add_argument("--height", type=int, choices=(720, 1080), default=720)
     args = parser.parse_args(argv)
+    preset = relay_probe.FULL_HD if args.height == 1080 else relay_probe.HD
     if args.mode == "spawn":
-        spawn(Path(args.dir), args.target)
+        spawn(Path(args.dir), args.target, preset)
         return 0
-    return run(Path(args.dir), args.target)
+    return run(Path(args.dir), args.target, preset)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 import json
 import tempfile
+from dataclasses import dataclass
 from fractions import Fraction
 from subprocess import TimeoutExpired, run as run_probe
 
@@ -9,13 +10,27 @@ PROBE_SECONDS = 2
 PROBE_OUTPUT_BYTES = 128 * 1024
 FPS = 30
 GOP_FRAMES = 60
-MAX_BITRATE = 2_800_000
+
+
+@dataclass(frozen=True)
+class VideoPreset:
+    width: int
+    height: int
+    level: int
+    bitrate_kbps: int
+    maxrate_kbps: int
+    sample_bytes: int
+
+
+HD = VideoPreset(1280, 720, 31, 2500, 2800, 2 * 1024 * 1024)
+FULL_HD = VideoPreset(1920, 1080, 41, 4500, 5000, 4 * 1024 * 1024)
+
 # Two reference GOPs plus the following keyframe. Stop before the end of
 # a live prefix, which may end partway through a container element.
 PROBE_PACKETS = 2 * GOP_FRAMES + 1
 
 
-def can_copy(ffprobe: str, sample: bytes) -> bool:
+def can_copy(ffprobe: str, sample: bytes, preset: VideoPreset = HD) -> bool:
     try:
         # File-backed stdio keeps pipe backpressure from delaying the timeout
         # on Windows and lets us bound how much probe output we load.
@@ -29,8 +44,10 @@ def can_copy(ffprobe: str, sample: bytes) -> bool:
             result = run_probe(
                 [
                     ffprobe, "-v", "error", "-protocol_whitelist", "pipe",
-                    "-max_alloc", "16777216", "-threads", "1", "-max_pixels", "1000000",
-                    "-analyzeduration", "1000000", "-probesize", "2000000",
+                    "-max_alloc", "16777216", "-threads", "1",
+                    # Decoders may allocate macroblock-aligned frames (1088 for 1080).
+                    "-max_pixels", str(preset.width * ((preset.height + 15) // 16 * 16)),
+                    "-analyzeduration", "1000000", "-probesize", str(preset.sample_bytes),
                     "-select_streams", "v", "-read_intervals", f"%+#{PROBE_PACKETS}",
                     "-show_entries",
                     "format=format_name:"
@@ -49,12 +66,12 @@ def can_copy(ffprobe: str, sample: bytes) -> bool:
                 return False
             output.seek(0)
             metadata = output.read(PROBE_OUTPUT_BYTES + 1)
-        return len(metadata) <= PROBE_OUTPUT_BYTES and _compatible(json.loads(metadata))
+        return len(metadata) <= PROBE_OUTPUT_BYTES and _compatible(json.loads(metadata), preset)
     except (OSError, TimeoutExpired, KeyError, TypeError, ValueError, ZeroDivisionError):
         return False
 
 
-def _compatible(info: dict) -> bool:
+def _compatible(info: dict, preset: VideoPreset) -> bool:
     if info["format"]["format_name"] not in ("matroska,webm", "mov,mp4,m4a,3gp,3g2,mj2"):
         return False
     streams = info["streams"]
@@ -62,14 +79,15 @@ def _compatible(info: dict) -> bool:
         return False
     stream = streams[0]
     width, height = stream["width"], stream["height"]
+    max_bitrate = preset.maxrate_kbps * 1000
     if (
         stream["codec_name"] != "h264" or stream["profile"] != "Main"
-        or not 0 < stream["level"] <= 31 or stream["has_b_frames"] != 0
+        or not 0 < stream["level"] <= preset.level or stream["has_b_frames"] != 0
         or stream["pix_fmt"] != "yuv420p" or stream["sample_aspect_ratio"] != "1:1"
-        or not (0 < width <= 1280 and 0 < height <= 720) or width % 2 or height % 2
+        or not (0 < width <= preset.width and 0 < height <= preset.height) or width % 2 or height % 2
         or stream["is_avc"] != "true" or int(stream["nal_length_size"]) != 4
         or stream["extradata_size"] <= 0
-        or (("bit_rate" in stream) and not 0 < int(stream["bit_rate"]) <= MAX_BITRATE)
+        or (("bit_rate" in stream) and not 0 < int(stream["bit_rate"]) <= max_bitrate)
         or stream.get("side_data_list")
     ):
         return False
@@ -106,7 +124,7 @@ def _compatible(info: dict) -> bool:
         if keyframe:
             if keyframes:
                 previous_index, previous_time = keyframes[-1]
-                if index - previous_index > GOP_FRAMES or gop_bits > MAX_BITRATE * (elapsed - previous_time):
+                if index - previous_index > GOP_FRAMES or gop_bits > max_bitrate * (elapsed - previous_time):
                     return False
             elif index != 0:
                 return False
@@ -120,4 +138,4 @@ def _compatible(info: dict) -> bool:
 
     # Live Matroska often has no declared video bitrate. Use video packet
     # bytes over the observed time, independent of audio and container overhead.
-    return len(keyframes) >= 2 and total_bits <= MAX_BITRATE * (elapsed + Fraction(1, FPS))
+    return len(keyframes) >= 2 and total_bits <= max_bitrate * (elapsed + Fraction(1, FPS))

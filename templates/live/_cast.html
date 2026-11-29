@@ -12,6 +12,14 @@
     <span class="field-help">{% translate "With Screen, your voice goes through the microphone; the computer's sound joins in when the browser offers to share it." %}</span>
   </div>
 
+  <label class="field">
+    <span class="field-label">{% translate "Resolution" %}</span>
+    <select class="input" data-cast-resolution>
+      <option value="720" selected>720p</option>
+      <option value="1080">1080p</option>
+    </select>
+  </label>
+
   <div class="cast-stage">
     <video class="cast-video" data-cast-video muted playsinline autoplay hidden></video>
     <div class="cast-placeholder" data-cast-placeholder>
