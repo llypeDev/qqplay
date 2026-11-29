@@ -1,0 +1,434 @@
+"""Private media is served only to links that carry a valid token.
+
+Before this, the files of a private item (the original, the HLS ladder with its
+playlists and segments, the poster, the storyboard, a subtitle file) answered
+to anyone who had the URL, because ``/media/`` never asked the database. Each
+test here pins one of the ways that could still be reached.
+"""
+import shutil
+import uuid
+from pathlib import Path
+from unittest import mock
+from urllib.parse import urljoin
+
+from django.conf import settings
+from django.test import TestCase, override_settings
+
+from apps.users.models import User
+
+from . import signing
+from .models import Media, Subtitle
+
+CLIP = bytes(range(256)) * 4
+SEGMENT = b"\x47" * 188 * 3
+
+
+def body(response) -> str:
+    """The text of a served file (playlists are small; FileResponse streams)."""
+    return b"".join(response.streaming_content).decode() if response.streaming else response.content.decode()
+
+
+class SignedMediaTestCase(TestCase):
+    #: The server that sends the bytes in production; empty: Django streams them.
+    accel = ""
+
+    def setUp(self):
+        self.root = Path(settings.BASE_DIR) / ".test-media" / uuid.uuid4().hex
+        self.root.mkdir(parents=True, exist_ok=True)
+        override = override_settings(MEDIA_ROOT=str(self.root), DEBUG=False, MEDIA_ACCEL_REDIRECT=self.accel)
+        override.enable()
+        self.addCleanup(override.disable)
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+        # Every test runs in the middle of one window, so the clock is ours.
+        self.window = 300_000
+        self.mid = self.window * signing.window_seconds() + signing.window_seconds() // 2
+        clock = mock.patch.object(signing, "_now", return_value=self.mid)
+        self.now = clock.start()
+        self.addCleanup(clock.stop)
+
+        self.owner = User.objects.create_user(email="dona@example.com", password="x" * 20)
+        self.private = self.make_item(Media.Visibility.PRIVATE)
+
+    def at(self, moment):
+        self.now.return_value = moment
+
+    def write(self, relative, data):
+        target = self.root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+    def make_item(self, visibility, owner=None):
+        media = Media(
+            owner=owner or self.owner, title=f"Aula {visibility}", kind=Media.Kind.VIDEO,
+            state=Media.State.READY, visibility=visibility, width=1280, height=720, duration_seconds=60,
+            storyboard_meta={"interval": 5, "cols": 10, "rows": 1, "width": 160, "height": 90, "count": 2},
+        )
+        base = f"media/2026/11/{media.uid}"
+        media.file = f"{base}/clip.mp4"
+        media.poster = f"{base}/poster.jpg"
+        media.hls_playlist = f"{base}/hls/master.m3u8"
+        media.storyboard = f"{base}/storyboard.jpg"
+        media.save()
+        self.write(f"{base}/clip.mp4", CLIP)
+        self.write(f"{base}/poster.jpg", b"poster")
+        self.write(f"{base}/storyboard.jpg", b"storyboard")
+        self.write(f"{base}/hls/master.m3u8", b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n720p/index.m3u8\n")
+        self.write(f"{base}/hls/720p/index.m3u8", b"#EXTM3U\n#EXTINF:2,\nseg_00000.ts\n#EXT-X-ENDLIST\n")
+        self.write(f"{base}/hls/720p/seg_00000.ts", SEGMENT)
+        return media
+
+    def make_track(self, media):
+        track = Subtitle.objects.create(media=media, language="pt-br", file=f"subtitles/2026/11/{media.uid}.vtt")
+        self.write(f"subtitles/2026/11/{media.uid}.vtt", b"WEBVTT\n\n00:00.000 --> 00:01.000\nOi\n")
+        return track
+
+    def folder(self, media):
+        return f"media/2026/11/{media.uid}"
+
+    def plain(self, media, relative):
+        return f"/media/{relative}"
+
+    def signed(self, media, relative, token=None):
+        # ``is None``, not ``or``: an empty token is a token to test, not a missing one.
+        token = signing.token_for(media.uid) if token is None else token
+        return f"/media/s/{token}/{relative}"
+
+
+class PrivateWithoutTokenTests(SignedMediaTestCase):
+    """A link without a token gets nothing from a private item, whatever the file."""
+
+    def test_original_with_and_without_a_range_is_404(self):
+        url = self.plain(self.private, self.folder(self.private) + "/clip.mp4")
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.get(url, headers={"Range": "bytes=0-9"}).status_code, 404)
+
+    def test_hls_master_variant_and_segment_are_404(self):
+        base = self.folder(self.private) + "/hls"
+        for relative in (f"{base}/master.m3u8", f"{base}/720p/index.m3u8", f"{base}/720p/seg_00000.ts"):
+            self.assertEqual(self.client.get(self.plain(self.private, relative)).status_code, 404, relative)
+
+    def test_poster_storyboard_and_subtitle_are_404(self):
+        self.make_track(self.private)
+        for relative in (
+            self.folder(self.private) + "/poster.jpg",
+            self.folder(self.private) + "/storyboard.jpg",
+            f"subtitles/2026/11/{self.private.uid}.vtt",
+        ):
+            self.assertEqual(self.client.get(self.plain(self.private, relative)).status_code, 404, relative)
+
+    def test_signed_in_owner_gets_404_without_a_token_too(self):
+        # A cookie is not a token: the owner gets the signed links from the page.
+        self.client.force_login(self.owner)
+        self.assertEqual(self.client.get(self.plain(self.private, self.folder(self.private) + "/clip.mp4")).status_code,
+                         404)
+
+
+class PrivateWithTokenTests(SignedMediaTestCase):
+    def test_every_file_of_the_item_is_served_with_its_token(self):
+        self.make_track(self.private)
+        base = self.folder(self.private)
+        for relative in (f"{base}/clip.mp4", f"{base}/poster.jpg", f"{base}/storyboard.jpg",
+                         f"{base}/hls/master.m3u8", f"subtitles/2026/11/{self.private.uid}.vtt"):
+            self.assertEqual(self.client.get(self.signed(self.private, relative)).status_code, 200, relative)
+
+    def test_original_range_is_206(self):
+        response = self.client.get(self.signed(self.private, self.folder(self.private) + "/clip.mp4"),
+                                   headers={"Range": "bytes=0-99"})
+        self.assertEqual(response.status_code, 206)
+        self.assertEqual(b"".join(response.streaming_content), CLIP[:100])
+
+    def test_relative_paths_inside_the_master_inherit_the_token(self):
+        """What a player does: resolve each path of the playlist against its URL."""
+        master_url = self.private.hls_url
+        self.assertTrue(master_url.startswith(f"/media/s/{signing.token_for(self.private.uid)}/"))
+        master = self.client.get(master_url)
+        self.assertEqual(master.status_code, 200)
+        variant_path = [line for line in body(master).splitlines() if line.endswith(".m3u8")][0]
+        variant_url = urljoin(master_url, variant_path)
+        variant = self.client.get(variant_url)
+        self.assertEqual(variant.status_code, 200)
+        segment_path = [line for line in body(variant).splitlines() if line.endswith(".ts")][0]
+        segment = self.client.get(urljoin(variant_url, segment_path))
+        self.assertEqual(segment.status_code, 200)
+        self.assertEqual(b"".join(segment.streaming_content), SEGMENT)
+
+    def test_subtitle_is_signed_with_the_owners_uid(self):
+        track = self.make_track(self.private)
+        url = self.signed(self.private, track.file.name)
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertEqual(self.client.get(self.plain(self.private, track.file.name)).status_code, 404)
+
+    def test_answer_is_private_and_cached_until_the_token_expires(self):
+        response = self.client.get(self.private.hls_url)
+        window_seconds = signing.window_seconds()
+        # Made in the middle of a window: valid through the next one, 1.5 windows from now.
+        self.assertEqual(response["Cache-Control"], f"private, max-age={int(1.5 * window_seconds)}")
+
+
+class TokenRulesTests(SignedMediaTestCase):
+    def test_token_of_another_video_opens_nothing_here(self):
+        other = self.make_item(Media.Visibility.PRIVATE)
+        url = self.signed(self.private, self.folder(self.private) + "/clip.mp4",
+                          token=signing.token_for(other.uid))
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_tampered_token_is_404(self):
+        token = signing.token_for(self.private.uid)
+        window, signature = token.split(".")
+        flipped = ("0" if signature[0] != "0" else "1") + signature[1:]
+        url = self.signed(self.private, self.folder(self.private) + "/clip.mp4", token=f"{window}.{flipped}")
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_token_signed_with_another_secret_is_404(self):
+        with override_settings(SECRET_KEY="outra-chave-do-teste"):
+            foreign = signing.token_for(self.private.uid)
+        url = self.signed(self.private, self.folder(self.private) + "/clip.mp4", token=foreign)
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_malformed_tokens_are_404(self):
+        for token in ("", "nothex", "1.2", "zz." + "0" * 64, "1" * 80 + ".ab"):
+            url = self.signed(self.private, self.folder(self.private) + "/clip.mp4", token=token)
+            self.assertEqual(self.client.get(url).status_code, 404, token)
+
+    def test_token_lasts_its_own_window_and_the_next_one(self):
+        url = self.private.file_url                  # made in the middle of window N
+        self.at(self.mid + signing.window_seconds())  # window N+1: still valid
+        self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_token_is_refused_from_the_window_after_the_next(self):
+        url = self.private.file_url
+        self.at(self.mid + 2 * signing.window_seconds())
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_a_viewer_who_started_just_before_the_turn_keeps_a_full_window(self):
+        """Link made at the very end of a window: still good for a whole window more."""
+        window_seconds = signing.window_seconds()
+        end_of_window = (self.window + 1) * window_seconds - 1
+        with mock.patch.object(signing, "_now", return_value=end_of_window):
+            url = self.private.hls_url
+        self.at(end_of_window + window_seconds)     # one full window after it was made
+        self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_links_are_the_same_inside_a_window_and_change_across_windows(self):
+        first = self.private.hls_url
+        self.at(self.mid + 1)
+        self.assertEqual(self.private.hls_url, first)
+        self.at(self.mid + signing.window_seconds())
+        self.assertNotEqual(self.private.hls_url, first)
+
+    def test_paths_outside_the_items_folder_are_404(self):
+        other = self.make_item(Media.Visibility.PRIVATE)
+        token = signing.token_for(self.private.uid)
+        escapes = [
+            f"{self.folder(self.private)}/../{self.folder(other)[len('media/'):]}/clip.mp4",
+            f"{self.folder(self.private)}/../../2026/11/{other.uid}/clip.mp4",
+            f"{self.folder(other)}/clip.mp4",
+            "../../manage.py",
+            "media/../../manage.py",
+        ]
+        for relative in escapes:
+            self.assertEqual(self.client.get(f"/media/s/{token}/{relative}").status_code, 404, relative)
+
+    def test_double_slashes_and_dot_segments_do_not_reach_a_private_file(self):
+        folder = self.folder(self.private)
+        for relative in (f"media//2026/11/{self.private.uid}/clip.mp4",
+                         f"media/./2026/11/{self.private.uid}/clip.mp4",
+                         f"media/2026/11/{self.private.uid}/../{self.private.uid}/clip.mp4",
+                         f"{folder}//clip.mp4"):
+            self.assertEqual(self.client.get(f"/media/{relative}").status_code, 404, relative)
+
+
+class PublicAndUnlistedTests(SignedMediaTestCase):
+    def test_public_and_unlisted_keep_plain_urls_and_stay_open(self):
+        for visibility in (Media.Visibility.PUBLIC, Media.Visibility.UNLISTED):
+            media = self.make_item(visibility)
+            self.assertNotIn("/s/", media.hls_url)
+            self.assertNotIn("/s/", media.file_url)
+            self.assertEqual(self.client.get(media.file_url).status_code, 200, visibility)
+            self.assertEqual(self.client.get(media.hls_url).status_code, 200, visibility)
+            self.assertEqual(self.client.get(self.plain(media, self.folder(media) + "/hls/720p/seg_00000.ts"))
+                             .status_code, 200, visibility)
+
+    def test_a_public_item_that_became_private_answers_its_old_url_with_404(self):
+        media = self.make_item(Media.Visibility.PUBLIC)
+        old_url = media.file_url
+        self.assertEqual(self.client.get(old_url).status_code, 200)
+        Media.objects.filter(pk=media.pk).update(visibility=Media.Visibility.PRIVATE)
+        self.assertEqual(self.client.get(old_url).status_code, 404)
+        media.refresh_from_db()
+        self.assertTrue(media.file_url.startswith("/media/s/"))
+
+    def test_files_that_belong_to_no_item_are_served_as_before(self):
+        # Avatars, and a folder whose item row does not exist: no item owns them,
+        # so the gate has nothing to check and they go out as they always did.
+        self.write("avatars/rosto.png", b"png")
+        self.write("media/2026/11/ghostitem/clip.mp4", CLIP)
+        self.assertEqual(self.client.get("/media/avatars/rosto.png").status_code, 200)
+        self.assertEqual(self.client.get("/media/media/2026/11/ghostitem/clip.mp4").status_code, 200)
+
+
+class LinksTests(SignedMediaTestCase):
+    def test_private_item_links_carry_the_token_for_the_whole_folder(self):
+        token = signing.token_for(self.private.uid)
+        folder = self.folder(self.private)
+        self.assertEqual(self.private.file_url, f"/media/s/{token}/{folder}/clip.mp4")
+        self.assertEqual(self.private.poster_url, f"/media/s/{token}/{folder}/poster.jpg")
+        self.assertEqual(self.private.storyboard_url, f"/media/s/{token}/{folder}/storyboard.jpg")
+        self.assertEqual(self.private.hls_url, f"/media/s/{token}/{folder}/hls/master.m3u8")
+        self.assertEqual(self.private.thumbnail_url, f"/media/s/{token}/{folder}/poster.jpg")
+
+    def test_owner_page_shows_signed_links_and_the_public_page_does_not(self):
+        self.client.force_login(self.owner)
+        html = self.client.get(f"/view/{self.private.uid}/").content.decode()
+        self.assertIn(f"/media/s/{signing.token_for(self.private.uid)}/", html)
+        public = self.make_item(Media.Visibility.PUBLIC)
+        self.client.logout()
+        self.assertNotIn("/media/s/", self.client.get(f"/view/{public.uid}/").content.decode())
+
+
+class AcceleratedSignedTests(SignedMediaTestCase):
+    accel = "/_media/"
+
+    def test_the_server_is_told_the_plain_path_and_the_answer_stays_private(self):
+        url = self.private.file_url
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["X-Accel-Redirect"], f"/_media/{self.folder(self.private)}/clip.mp4")
+        self.assertNotIn(signing.token_for(self.private.uid), response["X-Accel-Redirect"])
+        self.assertTrue(response["Cache-Control"].startswith("private, max-age="))
+
+    def test_without_a_token_nothing_is_handed_over(self):
+        response = self.client.get(f"/media/{self.folder(self.private)}/clip.mp4")
+        self.assertEqual(response.status_code, 404)
+        self.assertNotIn("X-Accel-Redirect", response)
+
+    def test_public_items_are_handed_over_without_a_token(self):
+        public = self.make_item(Media.Visibility.PUBLIC)
+        response = self.client.get(public.file_url)
+        self.assertEqual(response["X-Accel-Redirect"], f"/_media/{self.folder(public)}/clip.mp4")
+        self.assertNotIn("Cache-Control", response)
+
+
+class SigningFunctionTests(TestCase):
+    def setUp(self):
+        clock = mock.patch.object(signing, "_now", return_value=1_800_000_000)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def test_check_accepts_only_the_right_uid(self):
+        token = signing.token_for("abc123")
+        self.assertIsNotNone(signing.check(token, "abc123"))
+        self.assertIsNone(signing.check(token, "abc124"))
+
+    def test_protect_builds_the_signed_relative_path(self):
+        self.assertEqual(signing.protect("abc123", "media/x.mp4"), f"s/{signing.token_for('abc123')}/media/x.mp4")
+
+
+class WorkFolderTests(SignedMediaTestCase):
+    """Upload parts still arriving are never sent, not even with a valid token."""
+
+    def setUp(self):
+        super().setUp()
+        from apps.uploader.models import UploadSession
+
+        # The same path the uploader writes to, for a session still in progress.
+        session = UploadSession(filename="aula.mp4", total_size=len(CLIP))
+        self.part = session.part_path
+        self.part.write_bytes(CLIP)
+        self.relative = self.part.relative_to(self.root).as_posix()
+
+    def test_an_upload_in_progress_is_404_on_a_plain_link(self):
+        self.assertEqual(self.client.get(f"/media/{self.relative}").status_code, 404)
+        self.assertEqual(self.client.get(f"/media/{self.relative}", headers={"Range": "bytes=0-9"}).status_code, 404)
+
+    def test_an_upload_in_progress_is_404_even_with_a_token(self):
+        for token in (signing.token_for(self.private.uid), signing.token_for("anything1")):
+            self.assertEqual(self.client.get(f"/media/s/{token}/{self.relative}").status_code, 404)
+
+    def test_other_spellings_of_the_folder_are_refused_too(self):
+        for path in (f"Uploads/{self.part.parent.name}/part.bin",
+                     f"UPLOADS/{self.part.parent.name}/part.bin",
+                     f"uploads./{self.part.parent.name}/part.bin",
+                     f"uploads/{self.part.parent.name}/../{self.part.parent.name}/part.bin",
+                     f"media/../uploads/{self.part.parent.name}/part.bin"):
+            self.assertEqual(self.client.get(f"/media/{path}").status_code, 404, path)
+
+    def test_avatars_are_still_served(self):
+        self.write("avatars/rosto.png", b"png")
+        self.assertEqual(self.client.get("/media/avatars/rosto.png").status_code, 200)
+
+
+class SpellingTests(SignedMediaTestCase):
+    """A folder can be named in another spelling that Windows reads as the same
+    folder (case, trailing dots or spaces). Linux does not, so each of these
+    creates the real folder with that name: before the fix the bytes went out."""
+
+    def test_other_spellings_of_a_private_item_folder_are_404(self):
+        uid = self.private.uid
+        for folder in (f"MEDIA/2026/11/{uid}", f"Media/2026/11/{uid}",
+                       f"media/2026/11/{uid.upper()}", f"media/2026/11/{uid}.",
+                       f"media/2026/11/{uid} ", f"media./2026/11/{uid}"):
+            try:
+                self.write(f"{folder}/clip.mp4", CLIP)
+            except OSError:
+                # Windows cannot create a name ending in a space: the test then
+                # only checks the 404, which is what the gate must answer anyway.
+                pass
+            for url in (f"/media/{folder}/clip.mp4", f"/media/s/{signing.token_for(uid)}/{folder}/clip.mp4"):
+                self.assertEqual(self.client.get(url).status_code, 404, url)
+
+    def test_a_trailing_dot_on_the_last_segment_is_refused_too(self):
+        uid = self.private.uid
+        self.write(f"media/2026/11/{uid}/clip.mp4.", CLIP)
+        self.assertEqual(self.client.get(f"/media/media/2026/11/{uid}/clip.mp4.").status_code, 404)
+
+
+class RangeOverflowTests(SignedMediaTestCase):
+    """A Range with thousands of digits must answer 416, not crash with 500."""
+
+    def test_huge_range_on_a_signed_link_is_416(self):
+        url = self.signed(self.private, self.folder(self.private) + "/clip.mp4")
+        response = self.client.get(url, headers={"Range": "bytes=" + "9" * 5000 + "-"})
+        self.assertEqual(response.status_code, 416)
+
+    def test_huge_range_on_a_public_link_is_416(self):
+        public = self.make_item(Media.Visibility.PUBLIC)
+        response = self.client.get(public.file_url, headers={"Range": "bytes=0-" + "9" * 5000})
+        self.assertEqual(response.status_code, 416)
+
+
+class TokenNewlineTests(SignedMediaTestCase):
+    def test_a_token_with_a_trailing_newline_is_refused(self):
+        token = signing.token_for(self.private.uid)
+        self.assertIsNone(signing.check(token + "\n", self.private.uid))
+        url = f"/media/s/{token}%0A/{self.folder(self.private)}/clip.mp4"
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+
+class ShortNameTests(SignedMediaTestCase):
+    """Windows gives a folder a short 8.3 name (``GL4AY9~1``) that names the same
+    folder. The folder is created here under that very name, so the test bites on
+    Linux too: before the fix these answered 200."""
+
+    def test_a_short_name_of_an_item_folder_is_404_even_with_a_token(self):
+        short = self.private.uid[:6].upper() + "~1"
+        self.write(f"media/2026/11/{short}/clip.mp4", CLIP)
+        self.assertEqual(self.client.get(f"/media/media/2026/11/{short}/clip.mp4").status_code, 404)
+        token = signing.token_for(self.private.uid)
+        self.assertEqual(self.client.get(f"/media/s/{token}/media/2026/11/{short}/clip.mp4").status_code, 404)
+
+    def test_a_short_name_in_subtitles_is_404(self):
+        self.write("subtitles/2026/11/SUBTIT~1.VTT", b"WEBVTT\n")
+        self.assertEqual(self.client.get("/media/subtitles/2026/11/SUBTIT~1.VTT").status_code, 404)
+
+    def test_canonical_paths_and_other_files_are_unaffected(self):
+        public = self.make_item(Media.Visibility.PUBLIC)
+        self.assertEqual(self.client.get(public.file_url).status_code, 200)
+        self.assertEqual(self.client.get(public.hls_url).status_code, 200)
+        self.write("avatars/rosto.png", b"png")
+        self.assertEqual(self.client.get("/media/avatars/rosto.png").status_code, 200)
+        self.write("media/2026/11/ghostitem/clip.mp4", CLIP)
+        self.assertEqual(self.client.get("/media/media/2026/11/ghostitem/clip.mp4").status_code, 200)
+        token = signing.token_for(self.private.uid)
+        self.assertEqual(self.client.get(f"/media/s/{token}/{self.folder(self.private)}/clip.mp4").status_code, 200)

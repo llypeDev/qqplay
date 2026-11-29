@@ -323,6 +323,11 @@ SERVE_MEDIA = env_bool("SERVE_MEDIA", False)
 #: Django streams the file itself.
 MEDIA_ACCEL_REDIRECT = env("MEDIA_ACCEL_REDIRECT", "")
 
+#: Private media is only reachable through links signed with this window (see
+#: apps/media/signing.py). A link is valid through the window it was made in and
+#: the next one, so it lasts between one and two windows. Default: 6 hours.
+MEDIA_SIGNED_URL_SECONDS = env_int("MEDIA_SIGNED_URL_SECONDS", 6 * 3600)
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 DATA_UPLOAD_MAX_MEMORY_SIZE = env_int("DATA_UPLOAD_MAX_MEMORY_SIZE", 10 * 1024 * 1024)

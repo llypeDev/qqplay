@@ -64,6 +64,23 @@ def can_view_media(user, media: Media) -> bool:
     return can_edit_media(user, media)
 
 
+def thumbnail_for(user, media) -> str:
+    """The still picture of ``media`` for ``user``, or ``""`` when ``user`` may not
+    open the item. A signed link is a key to the whole folder, so it is only
+    ever handed to someone this module lets open the item."""
+    if media is None or not can_view_media(user, media):
+        return ""
+    return media.thumbnail_url
+
+
+def with_card_thumbs(user, lives) -> list:
+    """Each live gets ``card_thumb``: the picture of its recording, for ``user``."""
+    lives = list(lives)
+    for live in lives:
+        live.card_thumb = thumbnail_for(user, live.recording) if live.recording_id else ""
+    return lives
+
+
 def can_edit_media(user, media: Media) -> bool:
     if user is None or not user.is_authenticated:
         return False

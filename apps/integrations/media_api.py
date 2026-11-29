@@ -84,8 +84,8 @@ def play_info(media: Media) -> dict:
         "title": media.title,
         "kind": media.kind,
         "hls": media.hls_url or "",
-        "src": media.file.url if media.file else "",
-        "poster": media.poster.url if media.poster else "",
+        "src": media.file_url if media.file else "",
+        "poster": media.poster_url if media.poster else "",
         "page": reverse("core:media", args=[media.uid]),
     }
 

@@ -36,12 +36,16 @@
               <li class="track">
                 <span class="track-num">{{ forloop.counter }}</span>
                 <span class="thumb">
-                  {% if entry.media.thumbnail_url %}<img src="{{ entry.media.thumbnail_url }}" alt="" loading="lazy">{% else %}<span class="thumb-fallback">{% icon entry.media.kind|kind_icon %}</span>{% endif %}
-                  {% if entry.media.duration_seconds %}<span class="thumb-badge thumb-duration">{{ entry.media.duration_label }}</span>{% endif %}
+                  {% if entry.thumb %}<img src="{{ entry.thumb }}" alt="" loading="lazy">{% else %}<span class="thumb-fallback">{% icon entry.media.kind|kind_icon %}</span>{% endif %}
+                  {% if entry.openable and entry.media.duration_seconds %}<span class="thumb-badge thumb-duration">{{ entry.media.duration_label }}</span>{% endif %}
                 </span>
                 <div style="min-width:0">
-                  <span class="media-title">{{ entry.media.title }}</span>
-                  <p class="media-meta">{{ entry.media.get_kind_display }}{% if entry.media.duration_seconds %} · {{ entry.media.duration_label }}{% endif %}{% if entry.media.state != "ready" %} · <span class="badge badge-{{ entry.media.state }}">{{ entry.media.get_state_display }}</span>{% endif %}</p>
+                  {% if entry.openable %}
+                    <span class="media-title">{{ entry.media.title }}</span>
+                    <p class="media-meta">{{ entry.media.get_kind_display }}{% if entry.media.duration_seconds %} · {{ entry.media.duration_label }}{% endif %}{% if entry.media.state != "ready" %} · <span class="badge badge-{{ entry.media.state }}">{{ entry.media.get_state_display }}</span>{% endif %}</p>
+                  {% else %}
+                    <span class="media-title">{% translate "This video is not available" %}</span>
+                  {% endif %}
                 </div>
                 <div class="track-actions">
                   <form method="post" action="{% url 'core:playlist_edit' playlist.uid %}">

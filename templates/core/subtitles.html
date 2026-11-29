@@ -21,10 +21,10 @@
     <div class="stack" style="position:sticky; top: calc(var(--topbar-h) + 16px)">
       {% if media.file %}
         <div class="player stage" data-player
-             data-src="{{ media.file.url }}"
+             data-src="{{ media.file_url }}"
              {% if media.hls_url %}data-hls="{{ media.hls_url }}"{% endif %}
              data-kind="{{ media.kind }}"
-             {% if media.poster %}data-poster="{{ media.poster.url }}"{% endif %}>
+             {% if media.poster %}data-poster="{{ media.poster_url }}"{% endif %}>
           {% include 'core/_player_video.html' with controls=True subtitles=None default_track=subtitle %}
         </div>
       {% endif %}

@@ -305,6 +305,19 @@ mesma stack numa instalação para a internet:
 - **Pouca superfície:** só as portas 80, 443 e 1935 ficam abertas, e os logs são
   rotacionados.
 
+### Vídeos privados: links assinados
+
+Os arquivos de um vídeo privado (o original, o pôster, as prévias da barra de
+progresso, o HLS e as legendas) só saem por um link assinado, no formato
+`/media/s/<token>/<caminho>`. O token é um HMAC, com a chave secreta, sobre o
+identificador do vídeo e uma janela de tempo. Cada janela dura
+`MEDIA_SIGNED_URL_SECONDS` (6 horas por padrão), e um link vale na janela em que
+foi feito e na seguinte. Um pedido a `/media/...` sem token, para um vídeo
+privado, responde 404, inclusive para quem está logado: a página do dono e o
+quadro de uma escola recebem os links assinados. Vídeos públicos e não listados
+mantêm os links de sempre. O Caddy não muda: ele já encaminha todo `/media/` ao
+portal. Detalhes e como conferir estão em [OPERATIONS.md](OPERATIONS.md).
+
 O `deploy/configure.sh` escreve o `.env` de produção a partir do domínio, com
 senhas geradas na hora.
 
