@@ -2,6 +2,12 @@
 
 Tarefas do dia a dia de uma instância do QQplay em funcionamento.
 
+## CPU ao preparar replays
+
+No Dokploy e no Compose de produção, o serviço `worker` tem uma cota padrão de **0,75 núcleo lógico** para todo o contêiner, incluindo o FFmpeg. Em uma VPS de dois vCPUs, isso corresponde a cerca de 37,5% da capacidade total para o worker. O portal, as lives no ar e os demais serviços têm consumo próprio.
+
+O limite vale para a finalização de replays e para os uploads que usam o mesmo worker. As resoluções adaptativas continuam disponíveis quando o processamento termina. Uma cota menor deixa mais CPU livre e pode aumentar o tempo de espera na fila. Para ajustar, defina `MEDIA_WORKER_CPUS` no ambiente do Compose (aba **Environment** no Dokploy) e reimplante a configuração. Para conferir o limite aplicado, consulte `HostConfig.NanoCpus` no `docker inspect` do contêiner `worker`. Com o padrão, o valor é `750000000`.
+
 ## Onde ficam os seus dados
 
 Em dois volumes do Docker. Se eles se perderem, a biblioteca se perde junto.
