@@ -19,3 +19,6 @@
 *.mp3 binary
 *.pdf binary
 *.zip binary
+
+# Recordings a browser made, kept byte for byte (apps/live/testdata).
+*.mkv binary

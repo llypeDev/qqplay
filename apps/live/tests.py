@@ -836,6 +836,34 @@ class BrowserCastTests(LiveTestCase):
         (folder / "status.json").write_text('{"state": "failed"}')
         self.assertEqual(post(payload["chunk_url"]).status_code, 409)
 
+    def test_the_control_room_is_told_what_the_relay_does_with_the_video(self):
+        from . import relay
+
+        payload = self.start()[0].json()
+        folder = self.root / self.live.playback_id / payload["session"]
+        post = lambda: self.client.post(payload["chunk_url"], b"x", content_type="application/octet-stream").json()
+        # The relay is still looking at the first chunks.
+        self.assertEqual(post(), {"state": "starting", "video": ""})
+        relay.write_status(folder, "running", video="encode", why="codec:vp8")
+        with self.assertLogs("apps.live.views", level="INFO") as logs:
+            self.assertEqual(post(), {"state": "running", "video": "encode"})
+            self.assertEqual(post(), {"state": "running", "video": "encode"})
+        # Once per stream, with what stood in the way of a copy: encoding is
+        # what keeps the server's processor busy.
+        self.assertEqual([record.levelname for record in logs.records], ["WARNING"])
+        self.assertIn("codec:vp8", logs.output[0])
+
+    def test_a_copied_video_is_noted_without_alarm(self):
+        from . import relay
+
+        payload = self.start()[0].json()
+        folder = self.root / self.live.playback_id / payload["session"]
+        relay.write_status(folder, "running", video="copy", why="")
+        with self.assertLogs("apps.live.views", level="INFO") as logs:
+            response = self.client.post(payload["chunk_url"], b"x", content_type="application/octet-stream")
+        self.assertEqual(response.json()["video"], "copy")
+        self.assertEqual([record.levelname for record in logs.records], ["INFO"])
+
 
 def make_webm(path: Path, seconds: int = 4) -> None:
     subprocess.run(

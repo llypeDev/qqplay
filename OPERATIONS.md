@@ -8,6 +8,37 @@ No Dokploy e no Compose de produção, o serviço `worker` tem uma cota padrão 
 
 O limite vale para a finalização de replays e para os uploads que usam o mesmo worker. As resoluções adaptativas continuam disponíveis quando o processamento termina. Uma cota menor deixa mais CPU livre e pode aumentar o tempo de espera na fila. Para ajustar, defina `MEDIA_WORKER_CPUS` no ambiente do Compose (aba **Environment** no Dokploy) e reimplante a configuração. Para conferir o limite aplicado, consulte `HostConfig.NanoCpus` no `docker inspect` do contêiner `worker`. Com o padrão, o valor é `750000000`.
 
+## CPU de uma transmissão pelo navegador
+
+Numa live feita pela aba "Por este navegador", um processo do serviço `web` (`apps/live/relay.py`) recebe os pedaços que o navegador grava e os publica no serviço `live` com o FFmpeg. O custo depende do que o navegador envia:
+
+| O navegador envia | O servidor | CPU em 720p |
+| --- | --- | --- |
+| H.264 (Chrome, Edge) | repassa o vídeo como chegou e converte só o áudio | cerca de 0,15 núcleo |
+| VP8 ou VP9 (Firefox), ou um H.264 que nem todo player aceita | recodifica o vídeo com libx264 | cerca de 0,6 núcleo, em rajadas a cada segundo |
+
+Os números são de uma VM Ampere de dois núcleos, com a mesma gravação de 30 s do Chrome 158 em 720p nos dois modos: recodificando, o FFmpeg gastou 17,4 s de CPU; repassando, 3,0 s. Numa live de verdade em 720p, recodificada, o FFmpeg ficou em 0,55 núcleo na média, com picos de 1,5. Em 1080p a recodificação custa mais.
+
+Para saber o que uma transmissão está fazendo:
+
+- **Na sala de controle**, a linha de estado de quem transmite termina em "vídeo repassado sem recodificar" ou em "o servidor está recodificando o vídeo".
+- **No log do serviço `web`**, há uma linha por transmissão: `the browser's video is passed on as it is` ou, como aviso, `the browser's video is being encoded on the server (motivo)`.
+- **No `status.json` da sessão**, em `LIVE_BROWSER_DIR/<id de reprodução>/<sessão>/`, nos campos `video` e `why`. A pasta fica lá por uma hora depois do fim.
+
+Os motivos mais comuns de uma recodificação:
+
+| Motivo | O que quer dizer |
+| --- | --- |
+| `codec:vp8`, `codec:vp9` | o navegador não grava H.264. É o caso do Firefox: use o Chrome ou o Edge |
+| `keyframes` | os quadros-chave vêm a mais de 4,5 s um do outro, e os segmentos da live ficariam longos demais |
+| `one-keyframe`, `no-video` | em 8 s não chegou vídeo bastante para decidir: conexão lenta no começo, ou transmissão sem imagem |
+| `size:1920x1080` | a imagem é maior que a resolução escolhida na sala de controle |
+| `reordering`, `profile:…`, `pixels:…`, `level:…` | um H.264 que nem todo player toca como está |
+| `bitrate` | uma taxa muito acima da pedida ao navegador |
+| `lost-chunk`, `unreadable`, `probe-timeout` | o começo da gravação chegou incompleto, ou o servidor estava ocupado demais para examiná-lo em 3 s |
+
+A decisão é tomada uma vez, nos primeiros segundos: uma transmissão que começou recodificando segue assim até parar. Parar e iniciar de novo na sala de controle refaz a decisão. Pelo OBS o servidor nunca recodifica.
+
 ## Onde ficam os seus dados
 
 Em dois volumes do Docker. Se eles se perderem, a biblioteca se perde junto.

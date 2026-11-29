@@ -3,9 +3,11 @@
 The control room's script records the camera or the screen with MediaRecorder
 and posts one chunk a second (see ``views.cast_chunk``), each saved as
 ``<n>.chunk`` in the session's folder. This process feeds those chunks, in
-order, to ffmpeg, which copies compatible H.264 or encodes the video with
-libx264 (a keyframe every two seconds). It encodes the audio as AAC and
-publishes to the ingest server with the live's stream key.
+order, to ffmpeg, which publishes to the ingest server with the live's stream
+key. The audio is always encoded as AAC. The video is copied when the browser
+already sends H.264 that players take as it is (Chrome and Edge do; see
+``relay_probe``), which costs the server next to nothing. Otherwise it is
+encoded with libx264, a keyframe every two seconds, which keeps a core busy.
 
 One relay per browser session, started detached from the web process::
 
@@ -13,7 +15,8 @@ One relay per browser session, started detached from the web process::
 
 It stops when the browser says so (an ``end`` file), when no chunk arrives for
 a while (the tab was closed), or when ffmpeg gives up. ``status.json`` in the
-folder tells the web process how it is doing; ``ffmpeg.log`` keeps ffmpeg's
+folder tells the web process how it is doing, whether the video is copied or
+encoded and what stood in the way of a copy; ``ffmpeg.log`` keeps ffmpeg's
 own words. Kept free of Django, like ``apps.media.pipeline``.
 """
 import argparse
@@ -36,21 +39,39 @@ IDLE_SECONDS = 15
 #: A chunk lost on the way is skipped after this long rather than stalling the
 #: stream for good.
 GAP_SECONDS = 4
-PROBE_CHUNKS = 5
-PROBE_WAIT_SECONDS = 4.5
+#: The first chunks of an H.264 recording are held back until they say whether
+#: the video can be copied, which takes two keyframes: three or four chunks
+#: when all goes well, and up to these many when a hardware encoder pauses
+#: after its first frames. Another codec is encoded from the first chunk on.
+PROBE_CHUNKS = 8
+PROBE_WAIT_SECONDS = 8.0
 STATUS = "status.json"
 
 
-def command(ffmpeg: str, target: str, *, copy_video: bool = False, preset=relay_probe.HD) -> list[str]:
-    video = ["-c:v", "copy"] if copy_video else [
-        "-vf", f"fps=30,scale=w='min(iw,{preset.width})':h='min(ih,{preset.height})':"
-               "force_original_aspect_ratio=decrease:force_divisible_by=2",
-        "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
-        "-profile:v", "main", "-pix_fmt", "yuv420p",
-        "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
-        "-b:v", f"{preset.bitrate_kbps}k", "-maxrate", f"{preset.maxrate_kbps}k",
-        "-bufsize", f"{preset.bitrate_kbps * 2}k",
-    ]
+def command(ffmpeg: str, target: str, *, copy_video: bool = False, annex_b: bool = False,
+            preset=relay_probe.HD) -> list[str]:
+    if copy_video:
+        video = ["-c:v", "copy"]
+        if annex_b:
+            # Chrome writes a new SPS into the same track when the picture
+            # changes size (a shared window being resized). The ingest server
+            # drops the parameter sets it finds among the frames and puts
+            # those of the stream's header before every keyframe, so the
+            # header has to follow the picture: extract_extradata hands each
+            # keyframe's parameter sets to the FLV muxer, which writes a new
+            # header when they change. It reads start codes only, so it must
+            # be kept away from length-prefixed packets.
+            video += ["-bsf:v", "extract_extradata"]
+    else:
+        video = [
+            "-vf", f"fps=30,scale=w='min(iw,{preset.width})':h='min(ih,{preset.height})':"
+                   "force_original_aspect_ratio=decrease:force_divisible_by=2",
+            "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
+            "-profile:v", "main", "-pix_fmt", "yuv420p",
+            "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
+            "-b:v", f"{preset.bitrate_kbps}k", "-maxrate", f"{preset.maxrate_kbps}k",
+            "-bufsize", f"{preset.bitrate_kbps * 2}k",
+        ]
     return [
         ffmpeg, "-hide_banner", "-loglevel", "warning", "-y",
         "-fflags", "+genpts+discardcorrupt",
@@ -90,15 +111,23 @@ def _next_waiting(folder: Path, expected: int):
     return min(later) if later else None
 
 
-def _startup_sample(folder: Path, preset=relay_probe.HD) -> tuple[deque[bytes], bool]:
-    """Retain the exact bytes we inspect until the main loop sends them."""
+def _startup_sample(folder: Path, preset=relay_probe.HD) -> tuple[deque[bytes], relay_probe.Verdict]:
+    """Hold back the first chunks until they say whether the video can be
+    copied: (the chunks, the verdict). A verdict that is not a copy says why.
+
+    The exact bytes that were looked at are kept for the main loop to send.
+    """
+    encode = relay_probe.ENCODE
     pending = deque()
     ffprobe = shutil.which("ffprobe")
     if not ffprobe:
-        return pending, False
+        return pending, relay_probe.Verdict(encode, "no-ffprobe")
 
     deadline = time.monotonic() + PROBE_WAIT_SECONDS
     remaining = preset.sample_bytes
+    assessed = 0
+    why = "no-video"
+    ended = False
     # Each posted file is one recorder timeslice. Keep a contiguous prefix
     # only, and let the main loop handle gaps and wait for subsequent chunks.
     while len(pending) < PROBE_CHUNKS and remaining and time.monotonic() < deadline:
@@ -111,17 +140,36 @@ def _startup_sample(folder: Path, preset=relay_probe.HD) -> tuple[deque[bytes], 
                 data = source.read(size)
         except FileNotFoundError:
             if _next_waiting(folder, len(pending)) is not None:
-                return pending, False
+                return pending, relay_probe.Verdict(encode, "lost-chunk")
             if (folder / "end").exists() and not chunk.exists():
+                ended = True
                 break
             time.sleep(POLL_SECONDS)
             continue
         except OSError:
-            return pending, False
+            return pending, relay_probe.Verdict(encode, "unreadable")
         pending.append(data)
         remaining -= len(data)
+        sample = b"".join(pending)
+        codec = relay_probe.other_codec(sample)
+        if codec:
+            return pending, relay_probe.Verdict(encode, f"codec:{codec}")
+        # Asked again only when another whole cluster or fragment has come in.
+        usable = relay_probe.usable_prefix(sample)
+        if len(usable) > assessed:
+            assessed = len(usable)
+            verdict = relay_probe.assess(ffprobe, usable, preset)
+            if verdict.copy is not relay_probe.WAIT:
+                return pending, verdict
+            why = verdict.why
 
-    return pending, bool(pending) and relay_probe.can_copy(ffprobe, b"".join(pending), preset)
+    if ended and pending:
+        # A recording that is already over is whole: there is nothing to trim.
+        verdict = relay_probe.assess(ffprobe, b"".join(pending), preset)
+        if verdict.copy is relay_probe.COPY:
+            return pending, verdict
+        why = verdict.why
+    return pending, relay_probe.Verdict(encode, why)
 
 
 def _log_tail(folder: Path) -> str:
@@ -142,6 +190,7 @@ def run(folder: Path, target: str, preset=relay_probe.HD) -> int:
         write_status(folder, "running", pid=os.getpid(), fed=0)
         process = None
         pending = deque()
+        video = why = ""
         expected = 0
         progress = time.monotonic()
         gap_since = None
@@ -151,11 +200,15 @@ def run(folder: Path, target: str, preset=relay_probe.HD) -> int:
                 chunk = folder / f"{expected:08d}.chunk"
                 if pending or chunk.exists():
                     if process is None:
-                        copy_video = False
+                        verdict = relay_probe.Verdict(relay_probe.ENCODE, "lost-chunk")
                         if expected == 0:
-                            pending, copy_video = _startup_sample(folder, preset)
+                            pending, verdict = _startup_sample(folder, preset)
+                        copy_video = verdict.copy is relay_probe.COPY
+                        video, why = ("copy" if copy_video else "encode"), verdict.why
+                        write_status(folder, "running", pid=os.getpid(), fed=0, video=video, why=why)
                         process = subprocess.Popen(
-                            command(ffmpeg, target, copy_video=copy_video, preset=preset),
+                            command(ffmpeg, target, copy_video=copy_video, annex_b=verdict.annex_b,
+                                    preset=preset),
                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log,
                         )
                     data = pending.popleft() if pending else chunk.read_bytes()
@@ -170,7 +223,7 @@ def run(folder: Path, target: str, preset=relay_probe.HD) -> int:
                     progress = time.monotonic()
                     gap_since = None
                     if expected % 5 == 1:
-                        write_status(folder, "running", pid=os.getpid(), fed=expected)
+                        write_status(folder, "running", pid=os.getpid(), fed=expected, video=video, why=why)
                     continue
                 if process is not None and process.poll() is not None:
                     reason = "failed"
@@ -202,9 +255,10 @@ def run(folder: Path, target: str, preset=relay_probe.HD) -> int:
             for leftover in folder.glob("*.chunk"):
                 leftover.unlink(missing_ok=True)
             if reason == "failed":
-                write_status(folder, "failed", reason=reason, fed=expected, error=_log_tail(folder))
+                write_status(folder, "failed", reason=reason, fed=expected, video=video, why=why,
+                             error=_log_tail(folder))
             else:
-                write_status(folder, "stopped", reason=reason, fed=expected)
+                write_status(folder, "stopped", reason=reason, fed=expected, video=video, why=why)
     return 0 if reason != "failed" else 1
 
 
