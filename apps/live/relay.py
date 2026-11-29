@@ -3,9 +3,9 @@
 The control room's script records the camera or the screen with MediaRecorder
 and posts one chunk a second (see ``views.cast_chunk``), each saved as
 ``<n>.chunk`` in the session's folder. This process feeds those chunks, in
-order, to ffmpeg, which encodes them the way OBS would (H.264 with a keyframe
-every two seconds, AAC) and publishes to the ingest server with the live's
-stream key. From there on the live works exactly as with any other encoder.
+order, to ffmpeg, which copies compatible H.264 or encodes the video with
+libx264 (a keyframe every two seconds). It encodes the audio as AAC and
+publishes to the ingest server with the live's stream key.
 
 One relay per browser session, started detached from the web process::
 
@@ -23,7 +23,10 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import deque
 from pathlib import Path
+
+from . import relay_probe
 
 POLL_SECONDS = 0.05
 #: Waiting for the first chunk after the session was opened.
@@ -33,22 +36,28 @@ IDLE_SECONDS = 15
 #: A chunk lost on the way is skipped after this long rather than stalling the
 #: stream for good.
 GAP_SECONDS = 4
+PROBE_CHUNKS = 5
+PROBE_BYTES = 2 * 1024 * 1024
+PROBE_WAIT_SECONDS = 4.5
 STATUS = "status.json"
 
 
-def command(ffmpeg: str, target: str) -> list[str]:
-    return [
-        ffmpeg, "-hide_banner", "-loglevel", "warning", "-y",
-        "-fflags", "+genpts+discardcorrupt",
-        "-analyzeduration", "2000000", "-probesize", "2000000",
-        "-i", "pipe:0",
-        "-map", "0:v:0?", "-map", "0:a:0?",
+def command(ffmpeg: str, target: str, *, copy_video: bool = False) -> list[str]:
+    video = ["-c:v", "copy"] if copy_video else [
         # At most 1280 pixels wide, even sizes, a steady 30 frames a second.
         "-vf", "scale='trunc(min(1280,iw)/2)*2':-2,fps=30",
         "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
         "-profile:v", "main", "-pix_fmt", "yuv420p",
         "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
         "-b:v", "2500k", "-maxrate", "2800k", "-bufsize", "5000k",
+    ]
+    return [
+        ffmpeg, "-hide_banner", "-loglevel", "warning", "-y",
+        "-fflags", "+genpts+discardcorrupt",
+        "-analyzeduration", "2000000", "-probesize", "2000000",
+        "-i", "pipe:0",
+        "-map", "0:v:0?", "-map", "0:a:0?",
+        *video,
         "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
         "-f", "flv", target,
     ]
@@ -81,6 +90,40 @@ def _next_waiting(folder: Path, expected: int):
     return min(later) if later else None
 
 
+def _startup_sample(folder: Path) -> tuple[deque[bytes], bool]:
+    """Retain the exact bytes we inspect until the main loop sends them."""
+    pending = deque()
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return pending, False
+
+    deadline = time.monotonic() + PROBE_WAIT_SECONDS
+    remaining = PROBE_BYTES
+    # Each posted file is one recorder timeslice. Keep a contiguous prefix
+    # only, and let the main loop handle gaps and wait for subsequent chunks.
+    while len(pending) < PROBE_CHUNKS and remaining and time.monotonic() < deadline:
+        chunk = folder / f"{len(pending):08d}.chunk"
+        try:
+            with chunk.open("rb") as source:
+                size = os.fstat(source.fileno()).st_size
+                if size > remaining:
+                    break
+                data = source.read(size)
+        except FileNotFoundError:
+            if _next_waiting(folder, len(pending)) is not None:
+                return pending, False
+            if (folder / "end").exists() and not chunk.exists():
+                break
+            time.sleep(POLL_SECONDS)
+            continue
+        except OSError:
+            return pending, False
+        pending.append(data)
+        remaining -= len(data)
+
+    return pending, bool(pending) and relay_probe.can_copy(ffprobe, b"".join(pending))
+
+
 def _log_tail(folder: Path) -> str:
     try:
         lines = (folder / "ffmpeg.log").read_text(encoding="utf-8", errors="replace").strip().splitlines()
@@ -96,10 +139,9 @@ def run(folder: Path, target: str) -> int:
         write_status(folder, "failed", reason="unavailable", error="ffmpeg is not installed")
         return 1
     with (folder / "ffmpeg.log").open("ab") as log:
-        process = subprocess.Popen(
-            command(ffmpeg, target), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log
-        )
         write_status(folder, "running", pid=os.getpid(), fed=0)
+        process = None
+        pending = deque()
         expected = 0
         progress = time.monotonic()
         gap_since = None
@@ -107,8 +149,16 @@ def run(folder: Path, target: str) -> int:
         try:
             while True:
                 chunk = folder / f"{expected:08d}.chunk"
-                if chunk.exists():
-                    data = chunk.read_bytes()
+                if pending or chunk.exists():
+                    if process is None:
+                        copy_video = False
+                        if expected == 0:
+                            pending, copy_video = _startup_sample(folder)
+                        process = subprocess.Popen(
+                            command(ffmpeg, target, copy_video=copy_video),
+                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log,
+                        )
+                    data = pending.popleft() if pending else chunk.read_bytes()
                     chunk.unlink(missing_ok=True)
                     try:
                         process.stdin.write(data)
@@ -122,7 +172,7 @@ def run(folder: Path, target: str) -> int:
                     if expected % 5 == 1:
                         write_status(folder, "running", pid=os.getpid(), fed=expected)
                     continue
-                if process.poll() is not None:
+                if process is not None and process.poll() is not None:
                     reason = "failed"
                     break
                 waiting = _next_waiting(folder, expected)
@@ -139,15 +189,16 @@ def run(folder: Path, target: str) -> int:
                     break
                 time.sleep(POLL_SECONDS)
         finally:
-            try:
-                process.stdin.close()
-            except OSError:
-                pass
-            try:
-                process.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+            if process is not None:
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
             for leftover in folder.glob("*.chunk"):
                 leftover.unlink(missing_ok=True)
             if reason == "failed":
