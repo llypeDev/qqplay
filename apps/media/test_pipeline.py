@@ -376,6 +376,30 @@ class LighterLadderTests(TestCase):
         self.assertIn("AVERAGE-BANDWIDTH=", text)
         self.assertIn('CODECS="avc1.', text)
 
+    def test_replay_reuses_compatible_stereo_aac_packets(self):
+        source = self.clip("recording.mp4", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                           "-ac", "2", "-b:a", "128k")
+        self.assertTrue(pipeline.probe(source).copyable_aac)
+        pipeline.to_hls(source, self.root / "hls", reuse_audio=True)
+
+        def audio_hash(path):
+            return subprocess.check_output([
+                "ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0",
+                "-c:a", "copy", "-bsf:a", "aac_adtstoasc", "-f", "streamhash", "-",
+            ], timeout=60)
+
+        self.assertEqual(audio_hash(source), audio_hash(self.root / "hls/360p/index.m3u8"))
+
+    def test_replay_transcodes_incompatible_audio_to_stereo(self):
+        source = self.clip("mono.mp4", "-c:v", "libx264", "-pix_fmt", "yuv420p")
+        self.assertFalse(pipeline.probe(source).copyable_aac)
+        pipeline.to_hls(source, self.root / "hls", reuse_audio=True)
+        channels = subprocess.check_output([
+            "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+            "stream=channels", "-of", "csv=p=0", str(self.root / "hls/360p/index.m3u8"),
+        ], text=True, timeout=60)
+        self.assertEqual(set(channels.split()), {"2"})
+
     def test_reprocessing_leaves_no_stale_segments(self):
         source = self.clip("ready.mp4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "50")
         stale = self.root / "hls" / "1080p" / "seg_00099.ts"

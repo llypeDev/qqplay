@@ -166,6 +166,8 @@ def _run(media: Media) -> None:
         height=info.height,
         timeout=encode_timeout(info.duration),
         info=info,
+        # Use the live recording relation so retries get the same treatment.
+        reuse_audio=hasattr(media, "live_source"),
     )
     media.hls_playlist = _relative(master)
 

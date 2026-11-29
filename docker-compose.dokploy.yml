@@ -96,6 +96,7 @@ services:
     # A quarter of the default weight: when the processor is busy, a live
     # keeps its share and the encoding waits.
     cpu_shares: 256
+    cpus: ${MEDIA_WORKER_CPUS:-0.75}
 
   tasks:
     <<: *app

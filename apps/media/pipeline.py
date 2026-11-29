@@ -41,6 +41,7 @@ class Probe:
     video_bitrate: int = 0
     rotation: int = 0
     video_index: int = -1
+    copyable_aac: bool = False
 
 
 def _binary(name: str) -> str:
@@ -97,6 +98,7 @@ def probe(path: str | Path) -> Probe:
         video_bitrate=_video_bitrate(video, audio, data.get("format", {})),
         rotation=_rotation(video),
         video_index=int(video["index"]) if video and "index" in video else -1,
+        copyable_aac=_can_copy_aac(audio),
     )
 
 
@@ -105,6 +107,20 @@ def _number(value) -> int:
         return int(float(value))
     except (TypeError, ValueError):
         return 0
+
+
+def _can_copy_aac(audio) -> bool:
+    # Our relay produces stereo AAC-LC at 128 kbit/s. The measured average
+    # in the MP4 can be slightly higher than the encoder target.
+    return bool(
+        audio
+        and audio.get("codec_name") == "aac"
+        and audio.get("profile") == "LC"
+        and audio.get("channel_layout") == "stereo"
+        and _number(audio.get("channels")) == 2
+        and _number(audio.get("sample_rate")) in (44100, 48000)
+        and 0 < _number(audio.get("bit_rate")) <= AUDIO_BITRATE_KBPS * 1100
+    )
 
 
 def _video_bitrate(video, audio, container) -> int:
@@ -311,6 +327,7 @@ def ladder_command(
     rungs: list[Rung],
     segment_seconds: int = 6,
     video_index: int = -1,
+    copyable_aac: bool = False,
 ) -> list[str]:
     """One ffmpeg run for the whole ladder: the source is read and decoded
     once, and every encoded rung is scaled from that single decode."""
@@ -332,6 +349,9 @@ def ladder_command(
             )
         command += ["-filter_complex", graph]
 
+    audio_options = ["-c:a", "copy"] if copyable_aac else [
+        "-c:a", "aac", "-b:a", f"{AUDIO_BITRATE_KBPS}k", "-ac", "2",
+    ]
     index = 0
     for rung in rungs:
         variant_dir = out_dir / f"{rung.height}p"
@@ -350,7 +370,7 @@ def ladder_command(
             ]
             index += 1
         command += [
-            "-map", "0:a:0?", "-c:a", "aac", "-b:a", f"{AUDIO_BITRATE_KBPS}k", "-ac", "2",
+            "-map", "0:a:0?", *audio_options,
             "-f", "hls",
             "-hls_time", str(segment_seconds),
             "-hls_playlist_type", "vod",
@@ -401,6 +421,8 @@ def to_hls(
     segment_seconds: int = 6,
     timeout: int = 60 * 60,
     info: Probe | None = None,
+    *,
+    reuse_audio: bool = False,
 ) -> Path:
     """Package one video as an adaptive-bitrate HLS ladder.
 
@@ -435,7 +457,10 @@ def to_hls(
         ", ".join(f"{r.height}p {'copied' if r.copy else 'encoded'}" for r in rungs),
     )
 
-    command = ladder_command(ffmpeg, source, out_dir, rungs, segment_seconds, info.video_index)
+    command = ladder_command(
+        ffmpeg, source, out_dir, rungs, segment_seconds, info.video_index,
+        copyable_aac=reuse_audio and info.copyable_aac,
+    )
     result = subprocess.run(
         command, capture_output=True, text=True,
         timeout=timeout * max(1, sum(1 for rung in rungs if not rung.copy)),
