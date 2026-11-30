@@ -17,8 +17,8 @@ integration's page in the studio). Header and claims:
       "ctx": "aula.Ab3dEf-_0123456789xyzQ", # optional: the lesson the person is in, for a
                                             # lesson's video (docs/contrato-escola.md, section 6);
                                             # letters, digits, ".", "_", "-", at most 64
-      "player": {"speed": false},           # optional: what the player offers ("speed" the
-                                            # menu, "stats" for nerds); absent: everything
+      "player": {"speed": false},           # optional: what the player offers (speed, stats,
+                                            # captions, quality, pip, fullscreen); absent: everything
       "iat": 1767225600,
       "exp": 1767226200                     # required, at most a day ahead
     }
@@ -54,9 +54,10 @@ API_LIFETIME = 3600
 #: What a lesson's id (the ``ctx`` claim) may look like: the school's own
 #: ``aula.`` plus 22 base64url characters is 27 of them.
 CONTEXT_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
-#: What the school may switch off in its player, and what each one is when left out.
-PLAYER_OPTIONS = ("speed", "stats")
-FULL_PLAYER = {"speed": True, "stats": True}
+#: What the school may switch off in its player (contract, section 6), and
+#: everything offered when the claim leaves them out.
+PLAYER_OPTIONS = ("speed", "stats", "captions", "quality", "pip", "fullscreen")
+FULL_PLAYER = {key: True for key in PLAYER_OPTIONS}
 
 
 class TokenError(Exception):
@@ -170,9 +171,10 @@ def verify_api(token: str, now: float | None = None) -> Integration:
 
 def _player_options(claim, integration: Integration) -> dict:
     """The ``player`` claim as the options it sets. Absent or null: everything
-    is offered. An object with "speed" and "stats", true or false; a key left
-    out keeps its option. Anything else is refused, unknown keys too: a
-    misspelt one must not leave an option on by accident."""
+    is offered. An object whose keys are the options of the contract (speed,
+    stats, captions, quality, pip, fullscreen), true or false; a key left out
+    keeps its option. Anything else is refused, unknown keys too: a misspelt one
+    must not leave an option on by accident."""
     options = dict(FULL_PLAYER)
     if claim is None:
         return options
@@ -180,7 +182,8 @@ def _player_options(claim, integration: Integration) -> dict:
         not isinstance(value, bool) for value in claim.values()
     ):
         raise TokenError(
-            _("The token's player claim is not valid: use speed and stats, true or false."), integration,
+            _("The token's player claim is not valid: its keys are the options of section 6, true or false."),
+            integration,
         )
     options.update(claim)
     return options

@@ -192,10 +192,12 @@ def recording_payload(request, live: Live):
 def _player_options(request) -> dict:
     """What the viewer's player offers: the school's choice for a site's session
     (apps.integrations, tokens.py, claim "player"); everything otherwise."""
+    from apps.integrations.tokens import FULL_PLAYER
+
     embed = getattr(request, "embed", None)
     if embed is not None:
         return dict(embed.player)
-    return {"speed": True, "stats": True}
+    return dict(FULL_PLAYER)
 
 
 def state_payload(request, live: Live, after: int = 0, client: str = "", chat_version: int = -1) -> dict:
