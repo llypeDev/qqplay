@@ -93,9 +93,12 @@ def play_info(media: Media) -> dict:
 @require_GET
 def info(request, uid: str):
     """What the frame needs to play a video it could not show before the
-    person was signed in (a private one)."""
+    person was signed in (a private one), and what its player offers: the
+    school's choice for this session (the options are never read from the page)."""
     media = media_for(request, uid)
-    return JsonResponse(play_info(media))
+    embed = getattr(request, "embed", None)
+    player = embed.player if embed is not None else sessions.FULL_PLAYER
+    return JsonResponse({**play_info(media), "player": player})
 
 
 def _watched(row, media: Media, **more) -> dict:

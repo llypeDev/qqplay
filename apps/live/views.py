@@ -189,6 +189,15 @@ def recording_payload(request, live: Live):
     return {"state": "pending", "ready": False, "url": ""}
 
 
+def _player_options(request) -> dict:
+    """What the viewer's player offers: the school's choice for a site's session
+    (apps.integrations, tokens.py, claim "player"); everything otherwise."""
+    embed = getattr(request, "embed", None)
+    if embed is not None:
+        return dict(embed.player)
+    return {"speed": True, "stats": True}
+
+
 def state_payload(request, live: Live, after: int = 0, client: str = "", chat_version: int = -1) -> dict:
     services.tick(live)
     on_air = live.is_on_air
@@ -205,6 +214,8 @@ def state_payload(request, live: Live, after: int = 0, client: str = "", chat_ve
         "ended_at": _iso(live.ended_at),
         "viewers": presence.count(live) if on_air else 0,
         "recording": recording_payload(request, live),
+        # The school's choice for its player (never read from the page's address).
+        "player": _player_options(request),
         # Where the page may listen for changes instead of polling often.
         "events": f"{reverse('live:events', args=[live.uid])}?t={stream.ticket(live)}",
         "chat": chat.payload(request, live, can_moderate(request, live), after, chat_version),

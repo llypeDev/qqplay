@@ -17,6 +17,8 @@ integration's page in the studio). Header and claims:
       "ctx": "aula.Ab3dEf-_0123456789xyzQ", # optional: the lesson the person is in, for a
                                             # lesson's video (docs/contrato-escola.md, section 6);
                                             # letters, digits, ".", "_", "-", at most 64
+      "player": {"speed": false},           # optional: what the player offers ("speed" the
+                                            # menu, "stats" for nerds); absent: everything
       "iat": 1767225600,
       "exp": 1767226200                     # required, at most a day ahead
     }
@@ -33,7 +35,7 @@ import json
 import math
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from django.utils.translation import gettext as _
@@ -52,6 +54,9 @@ API_LIFETIME = 3600
 #: What a lesson's id (the ``ctx`` claim) may look like: the school's own
 #: ``aula.`` plus 22 base64url characters is 27 of them.
 CONTEXT_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+#: What the school may switch off in its player, and what each one is when left out.
+PLAYER_OPTIONS = ("speed", "stats")
+FULL_PLAYER = {"speed": True, "stats": True}
 
 
 class TokenError(Exception):
@@ -76,6 +81,8 @@ class Person:
     secret_version: str = ""
     #: The lesson the person is in ("" for none): the ``ctx`` claim, checked.
     context: str = ""
+    #: What the player offers the person: the ``player`` claim (FULL_PLAYER when absent).
+    player: dict = field(default_factory=lambda: dict(FULL_PLAYER))
 
 
 def _b64decode(part: str) -> bytes:
@@ -161,6 +168,24 @@ def verify_api(token: str, now: float | None = None) -> Integration:
     return integration
 
 
+def _player_options(claim, integration: Integration) -> dict:
+    """The ``player`` claim as the options it sets. Absent or null: everything
+    is offered. An object with "speed" and "stats", true or false; a key left
+    out keeps its option. Anything else is refused, unknown keys too: a
+    misspelt one must not leave an option on by accident."""
+    options = dict(FULL_PLAYER)
+    if claim is None:
+        return options
+    if not isinstance(claim, dict) or any(key not in PLAYER_OPTIONS for key in claim) or any(
+        not isinstance(value, bool) for value in claim.values()
+    ):
+        raise TokenError(
+            _("The token's player claim is not valid: use speed and stats, true or false."), integration,
+        )
+    options.update(claim)
+    return options
+
+
 def verify(token: str, now: float | None = None) -> Person:
     """The person a token names, or TokenError."""
     now = time.time() if now is None else now
@@ -188,6 +213,7 @@ def verify(token: str, now: float | None = None) -> Person:
         context = ""
     elif not isinstance(context, str) or not CONTEXT_RE.fullmatch(context):
         raise TokenError(_("The token's context (ctx) is not valid."), integration)
+    player = _player_options(claims.get("player"), integration)
     return Person(
         integration=integration,
         external_id=subject,
@@ -198,4 +224,5 @@ def verify(token: str, now: float | None = None) -> Person:
         groups=parse_groups(claims.get("groups")) if isinstance(claims.get("groups"), (list, str)) else [],
         secret_version=claims["_secret_version"],
         context=context,
+        player=player,
     )

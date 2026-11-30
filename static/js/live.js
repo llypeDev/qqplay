@@ -303,8 +303,26 @@
       .then(function () { self.schedule(); });
   };
 
+  // The school's choice for the player (the state's "player", apps.live): the
+  // attributes a player is built with, and the restriction of one already built.
+  function offerTo(box, offer) {
+    if (!offer) return;
+    if (offer.speed === false) box.setAttribute("data-speed", "0");
+    if (offer.stats === false) box.setAttribute("data-stats", "0");
+  }
+
   LivePage.prototype.apply = function (data, first) {
     if (!data || !data.status) return;
+    if (data.player) {
+      // Only ever taken off, as in the player: an answer without the school's
+      // session (a session that ended) does not give back what it took.
+      var offer = data.player;
+      this.offer = {
+        speed: !(this.offer && this.offer.speed === false) && offer.speed !== false,
+        stats: !(this.offer && this.offer.stats === false) && offer.stats !== false,
+      };
+      if (this.player && window.AkonPlayer) window.AkonPlayer.restrict(this.slot, this.offer);
+    }
     if (this.awaiting) {
       // A private live, shown now that the site has signed the person in.
       this.awaiting = false;
@@ -362,6 +380,7 @@
     box.className = "player";
     box.setAttribute("data-player", "");
     box.setAttribute("data-live", "1");
+    offerTo(box, this.offer);
     box.setAttribute("data-kind", "video");
     box.setAttribute("data-hls", hls);
     box.setAttribute("data-autoplay", "1");
@@ -428,6 +447,7 @@
     box.className = "player";
     box.setAttribute("data-player", "");
     box.setAttribute("data-kind", play.kind || "video");
+    offerTo(box, this.offer);
     box.setAttribute("data-embed", "1");
     if (play.hls) box.setAttribute("data-hls", play.hls);
     if (play.src) box.setAttribute("data-src", play.src);

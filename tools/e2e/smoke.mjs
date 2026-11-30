@@ -273,6 +273,36 @@ async function main() {
   expect(await page.locator(".embed-title").isVisible(), "embed shows the optional title");
   expect(await page.locator(".player[data-controls='0'] .pl-controls:visible").count() === 0, "embed honours controls=0");
 
+  // The school's choice for its player (claim "player", apps.integrations): with
+  // speed and stats off, the menu offers neither, "i" opens no stats, and a speed
+  // set from the console goes back to 1x. The frame gets the choice with its
+  // session; here it is the same call the frame makes.
+  const framed = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
+  const bare = await framed.newPage();
+  watchErrors(bare, errors);
+  await bare.goto(`${BASE}/embed/${uid}/?title=0`);
+  await bare.waitForFunction(() => window.AkonPlayer?.players[0]?.levels().length > 0);
+  const offered = async () => {
+    await bare.locator(".pl-gear").first().click();
+    const speed = await bare.locator('.pl-menu [data-option="speed"]').count();
+    const stats = await bare.locator('.pl-menu [data-option="stats"]').count();
+    await bare.keyboard.press("Escape");
+    return { speed: speed > 0, stats: stats > 0 };
+  };
+  const everything = await offered();
+  expect(everything.speed && everything.stats, "without a choice from the school the menu offers speed and stats");
+  await bare.evaluate(() => window.AkonPlayer.restrict(document, { speed: false, stats: false }));
+  const chosen = await offered();
+  expect(!chosen.speed && !chosen.stats, "the school's choice takes speed and stats for nerds off the menu");
+  await bare.keyboard.press("i");
+  expect(await bare.locator(".pl-stats:not([hidden])").count() === 0, "the stats key opens nothing under the school's choice");
+  await bare.evaluate(() => { document.querySelector("video").playbackRate = 2; });
+  await bare.waitForFunction(() => document.querySelector("video").playbackRate === 1);
+  await bare.keyboard.press(">");
+  expect(await bare.evaluate(() => document.querySelector("video").playbackRate) === 1,
+    "a speed set from the console goes back to 1x, and the speed keys do nothing");
+  await framed.close();
+
   // ------------------------------------------------------------ phone layout
   const phone = await browser.newContext({
     viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true,

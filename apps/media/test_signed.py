@@ -544,6 +544,211 @@ class TokenLogTests(TestCase):
         self.assertIn(f"/media/s/[redigido]/media/2026/11/{self.uid}/clip.mp4", text)
         self.assertNotIn(self.token, text)
 
+    def test_a_token_in_a_query_string_is_redacted(self):
+        # The frames' scripts read ?token= from the address (the sign-in), so the
+        # page's own request carries it; access_token= is the same thing by another name.
+        from config.logredact import redact
+
+        self.assertEqual(
+            redact("GET /embed/api/live/x/state/?token=eyJhbGci.SEGREDO&after=3 HTTP/1.1"),
+            "GET /embed/api/live/x/state/?token=[redigido]&after=3 HTTP/1.1",
+        )
+        self.assertEqual(redact("/x/?a=1&access_token=SEGREDO"), "/x/?a=1&access_token=[redigido]")
+        self.assertEqual(redact("token=SEGREDO&b=2"), "token=[redigido]&b=2")  # a bare query string
+        self.assertEqual(redact("/x/?mytoken=1&token_type=bearer"), "/x/?mytoken=1&token_type=bearer")
+
+    def test_the_access_and_error_logs_keep_a_query_token_out(self):
+        Logger = _gunicorn_logger()
+
+        class Keep(logging.Handler):
+            def __init__(self):
+                super().__init__()
+                self.lines = []
+
+            def emit(self, record):
+                self.lines.append(record.getMessage())
+
+        keep = Keep()
+        names = (f"test.gunicorn.access.q.{self.uid}", f"test.gunicorn.error.q.{self.uid}")
+        loggers = [logging.getLogger(name) for name in names]
+        for each in loggers:
+            each.addHandler(keep)
+            each.setLevel(logging.DEBUG)
+            self.addCleanup(each.removeHandler, keep)
+        logger = Logger.__new__(Logger)
+        logger.cfg = SimpleNamespace(
+            accesslog="-", logconfig=None, logconfig_dict=None, logconfig_json=None, syslog=False,
+            disable_redirect_access_to_syslog=False, access_log_format=GUNICORN_ACCESS_FORMAT,
+        )
+        logger.access_log, logger.error_log = loggers
+        secret = "eyJhbGciOiJIUzI1NiJ9.SEGREDO-DA-QUERY.assinatura"
+        uri = f"/embed/api/live/x/state/?token={secret}&after=3"
+        environ = {
+            "REQUEST_METHOD": "GET", "RAW_URI": uri, "PATH_INFO": "/embed/api/live/x/state/",
+            "QUERY_STRING": f"token={secret}&after=3", "SERVER_PROTOCOL": "HTTP/1.1",
+            "REMOTE_ADDR": "203.0.113.7", "HTTP_REFERER": f"https://escola.example.com/aula?token={secret}",
+            "HTTP_USER_AGENT": "teste",
+        }
+        logger.access(SimpleNamespace(status="200 OK", sent=10, headers=[]), [], environ, timedelta(milliseconds=3))
+        logger.error("Error handling request %s", uri)
+        text = chr(10).join(keep.lines)
+        self.assertIn("token=[redigido]", text)
+        self.assertNotIn("SEGREDO-DA-QUERY", text)
+
+    def test_the_console_filter_redacts_a_query_token(self):
+        from config.logredact import TokenRedactionFilter
+
+        record = logging.LogRecord("django.request", logging.WARNING, __file__, 1, "Not Found: %s",
+                                   ("/x/?token=SEGREDO-DA-QUERY",), None)
+        TokenRedactionFilter().filter(record)
+        self.assertNotIn("SEGREDO-DA-QUERY", record.getMessage())
+        self.assertIn("token=[redigido]", record.getMessage())
+
+    def test_secret_path_segments_are_redacted(self):
+        # The live's hook address carries the shared secret in the path, and the LTI
+        # registration address carries its token; the segment goes, the rest stays.
+        from config.logredact import redact
+
+        self.assertEqual(
+            redact("POST /live/hooks/SEGREDO-DO-HOOK/publish/ HTTP/1.1"),
+            "POST /live/hooks/[redigido]/publish/ HTTP/1.1",
+        )
+        self.assertEqual(
+            redact("GET /lti/register/eyJzaWduZWQ.SEGREDO-DO-REGISTRO/?openid_configuration=https://lms.example/x HTTP/1.1"),
+            "GET /lti/register/[redigido]/?openid_configuration=https://lms.example/x HTTP/1.1",
+        )
+        self.assertEqual(redact("GET /live/hooks"), "GET /live/hooks")
+
+    def test_the_lti_registration_token_in_a_query_is_redacted(self):
+        from config.logredact import redact
+
+        self.assertEqual(
+            redact("GET /lti/register/x/?registration_token=SEGREDO-DO-LMS&openid_configuration=a HTTP/1.1"),
+            "GET /lti/register/[redigido]/?registration_token=[redigido]&openid_configuration=a HTTP/1.1",
+        )
+
+    def test_the_events_ticket_is_redacted_and_other_t_parameters_are_not(self):
+        # ?t= is the ticket of the live's events (apps/live/stream.py) and only there:
+        # a video's time, or a t of any other address, stays as it is.
+        from config.logredact import redact
+
+        self.assertEqual(
+            redact("GET /live/abcd/events/?t=TICKET-SEGREDO HTTP/1.1"),
+            "GET /live/abcd/events/?t=[redigido] HTTP/1.1",
+        )
+        self.assertEqual(
+            redact("GET /live/abcd/events/?after=3&t=TICKET-SEGREDO HTTP/1.1"),
+            "GET /live/abcd/events/?after=3&t=[redigido] HTTP/1.1",
+        )
+        self.assertEqual(redact("GET /view/abcd/?t=95 HTTP/1.1"), "GET /view/abcd/?t=95 HTTP/1.1")
+        self.assertEqual(redact("GET /embed/abcd/?start=12&t=95 HTTP/1.1"), "GET /embed/abcd/?start=12&t=95 HTTP/1.1")
+
+    def test_the_gunicorn_logs_keep_the_hook_secret_the_ticket_and_the_registration_token_out(self):
+        Logger = _gunicorn_logger()
+
+        class Keep(logging.Handler):
+            def __init__(self):
+                super().__init__()
+                self.lines = []
+
+            def emit(self, record):
+                self.lines.append(record.getMessage())
+
+        keep = Keep()
+        names = (f"test.gunicorn.access.s.{self.uid}", f"test.gunicorn.error.s.{self.uid}")
+        loggers = [logging.getLogger(name) for name in names]
+        for each in loggers:
+            each.addHandler(keep)
+            each.setLevel(logging.DEBUG)
+            self.addCleanup(each.removeHandler, keep)
+        logger = Logger.__new__(Logger)
+        logger.cfg = SimpleNamespace(
+            accesslog="-", logconfig=None, logconfig_dict=None, logconfig_json=None, syslog=False,
+            disable_redirect_access_to_syslog=False, access_log_format=GUNICORN_ACCESS_FORMAT,
+        )
+        logger.access_log, logger.error_log = loggers
+        uri = "/live/abcd/events/?t=TICKET-DO-EVENTO&x=1"
+        hook = "/live/hooks/SEGREDO-DO-HOOK/publish/"
+        registration = "/lti/register/SEGREDO-DO-REGISTRO/?registration_token=SEGREDO-DO-LMS"
+        for path in (uri, hook, registration):
+            environ = {
+                "REQUEST_METHOD": "POST", "RAW_URI": path, "PATH_INFO": path.split("?")[0],
+                "QUERY_STRING": path.partition("?")[2], "SERVER_PROTOCOL": "HTTP/1.1",
+                "REMOTE_ADDR": "203.0.113.7", "HTTP_REFERER": "", "HTTP_USER_AGENT": "teste",
+            }
+            logger.access(SimpleNamespace(status="200 OK", sent=0, headers=[]), [], environ, timedelta(milliseconds=1))
+            logger.error("Error handling request %s", path)
+        text = chr(10).join(keep.lines)
+        for secret in ("TICKET-DO-EVENTO", "SEGREDO-DO-HOOK", "SEGREDO-DO-REGISTRO", "SEGREDO-DO-LMS"):
+            self.assertNotIn(secret, text)
+        self.assertIn("/live/hooks/[redigido]/publish/", text)
+        self.assertIn("?t=[redigido]&x=1", text)
+
+    def test_the_uvicorn_access_log_keeps_the_ticket_out(self):
+        # The events route is served by uvicorn in production (docker-compose.prod.yml),
+        # whose access log does not pass through the Django console handler.
+        import config.asgi  # noqa: F401 - attaches the redactor to uvicorn's loggers
+
+        class Keep(logging.Handler):
+            def __init__(self):
+                super().__init__()
+                self.lines = []
+
+            def emit(self, record):
+                self.lines.append(record.getMessage())
+
+        keep = Keep()
+        access = logging.getLogger("uvicorn.access")
+        access.addHandler(keep)
+        self.addCleanup(access.removeHandler, keep)
+        record = access.makeRecord(
+            "uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d',
+            ("203.0.113.7:5000", "GET", "/live/abcd/events/?t=TICKET-DO-UVICORN", "1.1", 200), None,
+        )
+        access.handle(record)
+        text = chr(10).join(keep.lines)
+        self.assertNotIn("TICKET-DO-UVICORN", text)
+        self.assertIn("?t=[redigido]", text)
+
+    def test_the_purchase_hook_secret_is_redacted_and_its_key_is_not(self):
+        # /api/integrations/hooks/<key>/<secret>/ (apps/integrations/urls.py): the
+        # secret authenticates the sales platform's webhook; the key names the integration.
+        from config.logredact import redact
+
+        self.assertEqual(
+            redact("POST /api/integrations/hooks/KEYPUBLICA/SEGREDO-DO-HOOK/ HTTP/1.1"),
+            "POST /api/integrations/hooks/KEYPUBLICA/[redigido]/ HTTP/1.1",
+        )
+
+    def test_the_allauth_keys_of_e_mail_confirmation_and_password_reset_are_redacted(self):
+        from config.logredact import redact
+
+        self.assertEqual(
+            redact("GET /accounts/confirm-email/CHAVE-DO-EMAIL/ HTTP/1.1"),
+            "GET /accounts/confirm-email/[redigido]/ HTTP/1.1",
+        )
+        self.assertEqual(
+            redact("GET /accounts/password/reset/key/MTIz-CHAVE-DO-RESET/ HTTP/1.1"),
+            "GET /accounts/password/reset/key/MTIz-[redigido]/ HTTP/1.1",
+        )
+        # The page without a key is not a secret: it stays as it is.
+        self.assertEqual(
+            redact("GET /accounts/password/reset/key/done/ HTTP/1.1"),
+            "GET /accounts/password/reset/key/done/ HTTP/1.1",
+        )
+
+    def test_the_purchase_signature_and_the_lti_hint_in_a_query_are_redacted(self):
+        from config.logredact import redact
+
+        self.assertEqual(
+            redact("POST /api/integrations/hooks/K/S/?signature=ABC123&x=1 HTTP/1.1"),
+            "POST /api/integrations/hooks/K/[redigido]/?signature=[redigido]&x=1 HTTP/1.1",
+        )
+        self.assertEqual(
+            redact("GET /lti/login/?iss=https://lms&lti_message_hint=DICA-SECRETA&login_hint=u1 HTTP/1.1"),
+            "GET /lti/login/?iss=https://lms&lti_message_hint=[redigido]&login_hint=u1 HTTP/1.1",
+        )
+
     def test_the_console_keeps_the_token_out_of_a_refused_link(self):
         consoles = [handler for handler in logging.getLogger().handlers if isinstance(handler, logging.StreamHandler)]
         self.assertEqual(len(consoles), 1)

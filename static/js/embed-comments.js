@@ -138,6 +138,9 @@
     box.setAttribute("data-player", "");
     box.setAttribute("data-embed", "1");
     box.setAttribute("data-kind", info.kind || "video");
+    // The school's choice for its player, from the server (apps.integrations).
+    if (info.player && info.player.speed === false) box.setAttribute("data-speed", "0");
+    if (info.player && info.player.stats === false) box.setAttribute("data-stats", "0");
     if (info.hls) box.setAttribute("data-hls", info.hls);
     if (info.src) box.setAttribute("data-src", info.src);
     if (info.poster) box.setAttribute("data-poster", info.poster);
@@ -183,10 +186,12 @@
 
   /* Someone is signed in, by a token of the site or by themselves: show who,
      open a private video to them, and bring the comments as they see them. */
-  function adopt(newSession, user) {
+  function adopt(newSession, user, offer) {
     signingIn = false;
     askedAgain = false;
     session = newSession;
+    // What the school lets the player offer for this person (the sign-in's answer).
+    if (offer && window.AkonPlayer) window.AkonPlayer.restrict(root, offer);
     if (login) login.signedIn();
     showWho(user);
     tellParent({ type: "qqplay:signed-in", name: (user && user.name) || "" });
@@ -233,7 +238,7 @@
           return payload;
         });
       })
-      .then(function (payload) { return adopt(payload.session, payload.user); })
+      .then(function (payload) { return adopt(payload.session, payload.user, payload.player); })
       .catch(function (error) {
         var code = error.code || "network";
         // Many people arriving at once, or a connection that blinked: it
