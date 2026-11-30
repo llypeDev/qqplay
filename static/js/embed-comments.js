@@ -139,8 +139,9 @@
     box.setAttribute("data-embed", "1");
     box.setAttribute("data-kind", info.kind || "video");
     // The school's choice for its player, from the server (apps.integrations).
-    if (info.player && info.player.speed === false) box.setAttribute("data-speed", "0");
-    if (info.player && info.player.stats === false) box.setAttribute("data-stats", "0");
+    ["speed", "stats", "captions", "quality", "pip", "fullscreen"].forEach(function (name) {
+      if (info.player && info.player[name] === false) box.setAttribute("data-" + name, "0");
+    });
     if (info.hls) box.setAttribute("data-hls", info.hls);
     if (info.src) box.setAttribute("data-src", info.src);
     if (info.poster) box.setAttribute("data-poster", info.poster);

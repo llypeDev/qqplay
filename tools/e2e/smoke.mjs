@@ -273,34 +273,93 @@ async function main() {
   expect(await page.locator(".embed-title").isVisible(), "embed shows the optional title");
   expect(await page.locator(".player[data-controls='0'] .pl-controls:visible").count() === 0, "embed honours controls=0");
 
-  // The school's choice for its player (claim "player", apps.integrations): with
-  // speed and stats off, the menu offers neither, "i" opens no stats, and a speed
-  // set from the console goes back to 1x. The frame gets the choice with its
-  // session; here it is the same call the frame makes.
+  // The school's choice for its player (claim "player", apps.integrations): each
+  // option the school takes off is gone from the page, its key does nothing, and a
+  // speed set from the console goes back to 1x. The frame gets the choice with its
+  // session; here it is the same call the frame makes (AkonPlayer.restrict).
   const framed = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
   const bare = await framed.newPage();
   watchErrors(bare, errors);
   await bare.goto(`${BASE}/embed/${uid}/?title=0`);
-  await bare.waitForFunction(() => window.AkonPlayer?.players[0]?.levels().length > 0);
+  await bare.waitForFunction(() => window.AkonPlayer?.players[0]?.levels().length > 1
+    && window.AkonPlayer.players[0].trackList.length > 0);
   const offered = async () => {
     await bare.locator(".pl-gear").first().click();
-    const speed = await bare.locator('.pl-menu [data-option="speed"]').count();
-    const stats = await bare.locator('.pl-menu [data-option="stats"]').count();
+    const count = (name) => bare.locator(`.pl-menu [data-option="${name}"]`).count();
+    const result = {
+      speed: (await count("speed")) > 0,
+      stats: (await count("stats")) > 0,
+      captions: (await count("captions")) > 0,
+      quality: (await count("quality")) > 0,
+    };
     await bare.keyboard.press("Escape");
-    return { speed: speed > 0, stats: stats > 0 };
+    return result;
   };
+  const buttons = () => bare.evaluate(() => {
+    const shown = (selector) => {
+      const node = document.querySelector(selector);
+      return !!node && !node.hidden && node.getClientRects().length > 0;
+    };
+    return { captions: shown(".pl-cc"), pip: shown(".pl-pip"), fullscreen: shown(".pl-fs-btn") };
+  });
+
   const everything = await offered();
-  expect(everything.speed && everything.stats, "without a choice from the school the menu offers speed and stats");
-  await bare.evaluate(() => window.AkonPlayer.restrict(document, { speed: false, stats: false }));
+  expect(Object.values(everything).every(Boolean),
+    "without a choice from the school the menu offers speed, stats, captions and quality");
+  const shownBefore = await buttons();
+  expect(shownBefore.captions && shownBefore.fullscreen,
+    "without a choice from the school the captions and full-screen buttons are shown");
+
+  await bare.evaluate(() => window.AkonPlayer.restrict(document, {
+    speed: false, stats: false, captions: false, quality: false, pip: false, fullscreen: false,
+  }));
   const chosen = await offered();
-  expect(!chosen.speed && !chosen.stats, "the school's choice takes speed and stats for nerds off the menu");
-  await bare.keyboard.press("i");
-  expect(await bare.locator(".pl-stats:not([hidden])").count() === 0, "the stats key opens nothing under the school's choice");
+  expect(!chosen.speed && !chosen.stats && !chosen.captions && !chosen.quality,
+    "the school's choice takes speed, stats, captions and quality off the menu");
+  const shownAfter = await buttons();
+  expect(!shownAfter.captions && !shownAfter.pip && !shownAfter.fullscreen,
+    "the school's choice hides the captions, picture-in-picture and full-screen buttons");
+  expect(await bare.evaluate(() => document.querySelector("video").disablePictureInPicture === true),
+    "the video refuses picture-in-picture");
+
+  await bare.keyboard.press("c");
+  expect(await bare.locator(".pl-cc-on").count() === 0
+    && await bare.evaluate(() => [...document.querySelector("video").textTracks]
+      .every((track) => track.mode !== "showing" && track.mode !== "hidden")),
+  "the captions key turns no caption track on");
+  await bare.keyboard.press("f");
+  expect(await bare.evaluate(() => document.fullscreenElement === null), "the full-screen key does nothing");
+  await bare.evaluate(() => document.querySelector("video").dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+  expect(await bare.evaluate(() => document.fullscreenElement === null),
+    "a double click does not take the video full screen");
   await bare.evaluate(() => { document.querySelector("video").playbackRate = 2; });
   await bare.waitForFunction(() => document.querySelector("video").playbackRate === 1);
   await bare.keyboard.press(">");
   expect(await bare.evaluate(() => document.querySelector("video").playbackRate) === 1,
     "a speed set from the console goes back to 1x, and the speed keys do nothing");
+
+  // In a live the speed never changes, whatever the school says: the speed keys do
+  // nothing there. The same markup outside a live is the control: its key works.
+  const markup = (live) => `<!doctype html><html><body><div class="player" data-player${live ? ' data-live="1"' : ""}>`
+    + `<video class="player-media" controls preload="metadata" src="${originalUrl}"></video></div></body></html>`;
+  const liveFrame = await framed.newPage();
+  watchErrors(liveFrame, errors);
+  await liveFrame.setContent(markup(true));
+  await liveFrame.addScriptTag({ url: `${BASE}/static/js/player.js` });
+  await liveFrame.waitForFunction(() => window.AkonPlayer?.players[0]?.live === true);
+  await liveFrame.keyboard.press(">");
+  await liveFrame.keyboard.press("<");
+  await liveFrame.keyboard.press(">");
+  expect(await liveFrame.evaluate(() => document.querySelector("video").playbackRate) === 1,
+    "in a live the speed keys do nothing");
+  const vodFrame = await framed.newPage();
+  watchErrors(vodFrame, errors);
+  await vodFrame.setContent(markup(false));
+  await vodFrame.addScriptTag({ url: `${BASE}/static/js/player.js` });
+  await vodFrame.waitForFunction(() => window.AkonPlayer?.players[0]?.live === false);
+  await vodFrame.keyboard.press(">");
+  expect(await vodFrame.evaluate(() => document.querySelector("video").playbackRate) === 1.25,
+    "outside a live the speed key steps the speed (the control of the check above)");
   await framed.close();
 
   // ------------------------------------------------------------ phone layout

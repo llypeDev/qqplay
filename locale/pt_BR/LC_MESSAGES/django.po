@@ -6387,3 +6387,7 @@ msgstr "Aulas"
 #: apps/integrations/models.py
 msgid "lesson context"
 msgstr "contexto da aula"
+
+#: apps/integrations/tokens.py
+msgid "The token's player claim is not valid: its keys are the options of section 6, true or false."
+msgstr "A claim player do token não é válida: suas chaves são as opções da seção 6, com true ou false."

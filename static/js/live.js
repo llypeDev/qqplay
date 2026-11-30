@@ -305,10 +305,13 @@
 
   // The school's choice for the player (the state's "player", apps.live): the
   // attributes a player is built with, and the restriction of one already built.
+  var OFFER_NAMES = ["speed", "stats", "captions", "quality", "pip", "fullscreen"];
+
   function offerTo(box, offer) {
     if (!offer) return;
-    if (offer.speed === false) box.setAttribute("data-speed", "0");
-    if (offer.stats === false) box.setAttribute("data-stats", "0");
+    OFFER_NAMES.forEach(function (name) {
+      if (offer[name] === false) box.setAttribute("data-" + name, "0");
+    });
   }
 
   LivePage.prototype.apply = function (data, first) {
@@ -317,10 +320,12 @@
       // Only ever taken off, as in the player: an answer without the school's
       // session (a session that ended) does not give back what it took.
       var offer = data.player;
-      this.offer = {
-        speed: !(this.offer && this.offer.speed === false) && offer.speed !== false,
-        stats: !(this.offer && this.offer.stats === false) && offer.stats !== false,
-      };
+      var previous = this.offer || {};
+      var next = {};
+      OFFER_NAMES.forEach(function (name) {
+        next[name] = previous[name] !== false && offer[name] !== false;
+      });
+      this.offer = next;
       if (this.player && window.AkonPlayer) window.AkonPlayer.restrict(this.slot, this.offer);
     }
     if (this.awaiting) {
