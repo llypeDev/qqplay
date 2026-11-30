@@ -3,6 +3,16 @@
 from django.db import migrations, models
 
 
+def mark_existing_paths_published(apps, schema_editor):
+    """The paths that existed before their status did were played as they were
+    (their playlists hold the media of their courses): they stay published.
+    Otherwise the next change to one of their courses would empty it. Paths the
+    school sends from now on carry their own status. Reverting only drops the
+    column: nothing is undone that this migration did not change."""
+    SchoolPath = apps.get_model("integrations", "SchoolPath")
+    SchoolPath.objects.filter(status="").update(status="published")
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -15,4 +25,5 @@ class Migration(migrations.Migration):
             name='status',
             field=models.CharField(blank=True, default='', max_length=50, verbose_name='status'),
         ),
+        migrations.RunPython(mark_existing_paths_published, migrations.RunPython.noop),
     ]
