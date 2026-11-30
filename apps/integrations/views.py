@@ -126,14 +126,16 @@ def session(request):
         diagnostics.record(integration, "origin", detail, said)
         return JsonResponse({"detail": detail, "code": "origin"}, status=403)
 
+    # The right to transmit (the claim broadcast) goes into this session only.
+    broadcast = (person.broadcast_until, person.groups) if person.broadcast_until else None
     return _signed_in(
         integration, identities.sync(person), said, secret_version=person.secret_version, context=person.context,
-        player=person.player,
+        player=person.player, broadcast=broadcast,
     )
 
 
 def _signed_in(integration, identity, said="", *, secret_version="", method="token", lifetime=sessions.LIFETIME,
-               context="", player=None):
+               context="", player=None, broadcast=None):
     """The answer every way of signing in ends with: the session, how long it
     lasts and who the person is, for the frame to show."""
     if identity.is_blocked or not identity.user.is_active:
@@ -142,7 +144,7 @@ def _signed_in(integration, identity, said="", *, secret_version="", method="tok
     Integration.objects.filter(pk=integration.pk).update(last_used_at=timezone.now())
     return JsonResponse(
         {
-            "session": sessions.issue(identity, secret_version, method, lifetime, context, player),
+            "session": sessions.issue(identity, secret_version, method, lifetime, context, player, broadcast),
             "expires_in": lifetime,
             # What the frame's player offers: the school's choice, or everything.
             "player": {**sessions.FULL_PLAYER, **(player or {})},

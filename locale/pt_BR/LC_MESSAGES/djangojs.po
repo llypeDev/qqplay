@@ -975,3 +975,8 @@ msgstr ""
 
 #~ msgid "Host"
 #~ msgstr "Apresentador"
+
+#: static/js/cast.js static/js/transmit.js
+msgid "Waiting for your school to sign you in."
+msgstr "Aguardando a sua escola identificar você."
+

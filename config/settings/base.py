@@ -239,6 +239,10 @@ LIVE_RECONNECT_GRACE_SECONDS = env_int("LIVE_RECONNECT_GRACE_SECONDS", 120)
 LIVE_RTMP_INTERNAL_URL = env("LIVE_RTMP_INTERNAL_URL", LIVE_RTMP_URL)
 #: Working folder for streams from a browser (chunks waiting for the relay).
 LIVE_BROWSER_DIR = env("LIVE_BROWSER_DIR", str(BASE_DIR / ".live" / "browser"))
+#: How many streams from a browser may be on air on this server at once. A
+#: school's page is refused a start while that many are running; the studio is
+#: never refused, but its streams count (see apps.live.views).
+LIVE_BROWSER_MAX_STREAMS = env_int("LIVE_BROWSER_MAX_STREAMS", 1)
 
 
 # --------------------------------------------------------------------------
