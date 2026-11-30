@@ -28,10 +28,22 @@ TOKEN_IN_PATH = re.compile(r"/media/s/[0-9a-f]{1,12}\.[0-9a-f]{64}")
 MARK = "/media/s/[redigido]"
 #: A token in a query string: the parameter's name is kept, its value goes. A
 #: bare query string (QUERY_STRING in the access log) starts at the beginning.
-TOKEN_IN_QUERY = re.compile(r"""((?:^|[?&])(?:access_|registration_)?token=)[^&\s"'#]+""")
-#: A path segment that is a secret: the live's hook (its shared secret) and the
-#: LTI registration address (its token). The route keeps its shape; the value goes.
-SECRET_SEGMENT = re.compile(r"""(/live/hooks/|/lti/register/)[^/\s"'?]+""")
+#: Query parameters that are credentials or one-time values: the tokens (and
+#: registration_token, access_token), the purchase hook's signature (an HMAC of
+#: the body, replayable with it) and the LTI launch hint (lti_message_hint).
+TOKEN_IN_QUERY = re.compile(
+    r"""((?:^|[?&])(?:(?:access_|registration_)?token|signature|lti_message_hint)=)[^&\s"'#]+"""
+)
+#: A path segment that is a secret. The route keeps its shape; the value goes:
+#: the live's hook (its shared secret), the LTI registration address (its token),
+#: the purchase hook's secret (the last segment only: the key before it names the
+#: integration), the allauth e-mail confirmation key, and the allauth password
+#: reset key (the uidb36 before its dash names the account, the key follows).
+SECRET_SEGMENT = re.compile(
+    r"""(/live/hooks/|/lti/register/|/accounts/confirm-email/|/accounts/password/reset/key/[0-9A-Za-z]+-)"""
+    r"""[^/\s"'?]+"""
+)
+PURCHASE_HOOK_SECRET = re.compile(r"""(/api/integrations/hooks/[^/\s"'?]+/)[^/\s"'?]+""")
 #: The ticket of the live's events, in ?t= of its events address and nowhere else.
 EVENTS_TICKET = re.compile(r"""(/events/\?(?:[^\s"'&]+&)*t=)[^&\s"']+""")
 
@@ -39,6 +51,7 @@ EVENTS_TICKET = re.compile(r"""(/events/\?(?:[^\s"'&]+&)*t=)[^&\s"']+""")
 def redact(text: str) -> str:
     text = TOKEN_IN_PATH.sub(MARK, text)
     text = SECRET_SEGMENT.sub(r"\1[redigido]", text)
+    text = PURCHASE_HOOK_SECRET.sub(r"\1[redigido]", text)
     text = EVENTS_TICKET.sub(r"\1[redigido]", text)
     return TOKEN_IN_QUERY.sub(r"\1[redigido]", text)
 

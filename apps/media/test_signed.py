@@ -710,6 +710,45 @@ class TokenLogTests(TestCase):
         self.assertNotIn("TICKET-DO-UVICORN", text)
         self.assertIn("?t=[redigido]", text)
 
+    def test_the_purchase_hook_secret_is_redacted_and_its_key_is_not(self):
+        # /api/integrations/hooks/<key>/<secret>/ (apps/integrations/urls.py): the
+        # secret authenticates the sales platform's webhook; the key names the integration.
+        from config.logredact import redact
+
+        self.assertEqual(
+            redact("POST /api/integrations/hooks/KEYPUBLICA/SEGREDO-DO-HOOK/ HTTP/1.1"),
+            "POST /api/integrations/hooks/KEYPUBLICA/[redigido]/ HTTP/1.1",
+        )
+
+    def test_the_allauth_keys_of_e_mail_confirmation_and_password_reset_are_redacted(self):
+        from config.logredact import redact
+
+        self.assertEqual(
+            redact("GET /accounts/confirm-email/CHAVE-DO-EMAIL/ HTTP/1.1"),
+            "GET /accounts/confirm-email/[redigido]/ HTTP/1.1",
+        )
+        self.assertEqual(
+            redact("GET /accounts/password/reset/key/MTIz-CHAVE-DO-RESET/ HTTP/1.1"),
+            "GET /accounts/password/reset/key/MTIz-[redigido]/ HTTP/1.1",
+        )
+        # The page without a key is not a secret: it stays as it is.
+        self.assertEqual(
+            redact("GET /accounts/password/reset/key/done/ HTTP/1.1"),
+            "GET /accounts/password/reset/key/done/ HTTP/1.1",
+        )
+
+    def test_the_purchase_signature_and_the_lti_hint_in_a_query_are_redacted(self):
+        from config.logredact import redact
+
+        self.assertEqual(
+            redact("POST /api/integrations/hooks/K/S/?signature=ABC123&x=1 HTTP/1.1"),
+            "POST /api/integrations/hooks/K/[redigido]/?signature=[redigido]&x=1 HTTP/1.1",
+        )
+        self.assertEqual(
+            redact("GET /lti/login/?iss=https://lms&lti_message_hint=DICA-SECRETA&login_hint=u1 HTTP/1.1"),
+            "GET /lti/login/?iss=https://lms&lti_message_hint=[redigido]&login_hint=u1 HTTP/1.1",
+        )
+
     def test_the_console_keeps_the_token_out_of_a_refused_link(self):
         consoles = [handler for handler in logging.getLogger().handlers if isinstance(handler, logging.StreamHandler)]
         self.assertEqual(len(consoles), 1)
