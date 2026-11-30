@@ -6367,3 +6367,23 @@ msgstr "reconstruções da escola"
 #~ msgstr ""
 #~ "Quem vier marcado como moderador (seus professores) pode ocultar mensagens "
 #~ "no chat das suas lives."
+
+#: apps/integrations/tokens.py
+msgid "The token's context (ctx) is not valid."
+msgstr "O contexto (ctx) do token não é válido."
+
+#: apps/integrations/api.py
+msgid "The lesson (ctx) is not a valid id."
+msgstr "A aula (ctx) não é um id válido."
+
+#: apps/integrations/views.py
+msgid "Lesson"
+msgstr "Aula"
+
+#: apps/integrations/views.py
+msgid "Lessons"
+msgstr "Aulas"
+
+#: apps/integrations/models.py
+msgid "lesson context"
+msgstr "contexto da aula"

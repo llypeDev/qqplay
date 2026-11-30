@@ -14,6 +14,9 @@ integration's page in the studio). Header and claims:
       "moderator": true,                    # optional: may hide chat messages
       "groups": ["turma-a"],                # optional: the person's classes;
                                             # ["*"] is every class (teachers)
+      "ctx": "aula.Ab3dEf-_0123456789xyzQ", # optional: the lesson the person is in, for a
+                                            # lesson's video (docs/contrato-escola.md, section 6);
+                                            # letters, digits, ".", "_", "-", at most 64
       "iat": 1767225600,
       "exp": 1767226200                     # required, at most a day ahead
     }
@@ -28,6 +31,7 @@ import hashlib
 import hmac
 import json
 import math
+import re
 import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -45,6 +49,9 @@ LEEWAY = 120
 MAX_TOKEN_LENGTH = 8192
 #: Longest an API token (the site's server talking to QQplay) may be valid for.
 API_LIFETIME = 3600
+#: What a lesson's id (the ``ctx`` claim) may look like: the school's own
+#: ``aula.`` plus 22 base64url characters is 27 of them.
+CONTEXT_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
 class TokenError(Exception):
@@ -67,6 +74,8 @@ class Person:
     groups: list
     #: Which of the secrets in force signed the token (Integration.version_of).
     secret_version: str = ""
+    #: The lesson the person is in ("" for none): the ``ctx`` claim, checked.
+    context: str = ""
 
 
 def _b64decode(part: str) -> bytes:
@@ -174,6 +183,11 @@ def verify(token: str, now: float | None = None) -> Person:
     email = _text(claims.get("email"), 254)
     if "@" not in email:
         email = ""
+    context = claims.get("ctx")
+    if context is None:
+        context = ""
+    elif not isinstance(context, str) or not CONTEXT_RE.fullmatch(context):
+        raise TokenError(_("The token's context (ctx) is not valid."), integration)
     return Person(
         integration=integration,
         external_id=subject,
@@ -183,4 +197,5 @@ def verify(token: str, now: float | None = None) -> Person:
         moderator=claims.get("moderator") is True,
         groups=parse_groups(claims.get("groups")) if isinstance(claims.get("groups"), (list, str)) else [],
         secret_version=claims["_secret_version"],
+        context=context,
     )

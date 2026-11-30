@@ -14,12 +14,14 @@ The same news about the same live goes out once. A failed delivery is tried
 again a few times, further and further apart.
 
 A video someone watched to the end (progress.py) is told the same way, once
-per person and video, to the integration that person came through:
+per person, video and lesson, to the integration that person came through.
+"ctx" is the lesson, when the person was in one (tokens.py); it is left out
+otherwise:
 
     {"event": "video.completed", "sent_at": "...", "student": "<their id on
-     the site>", "video": {"id", "title", "duration", "url"},
-     "progress": {"seconds", "duration", "percent", "position", "completed",
-     "completed_at"}}
+     the site>", "ctx": "<the lesson>", "video": {"id", "title", "duration",
+     "url"}, "progress": {"seconds", "duration", "percent", "position",
+     "completed", "completed_at"}}
 """
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ import json
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.urls import reverse
 from django.utils import timezone
 
@@ -123,11 +126,14 @@ def notify_completed(record) -> WebhookDelivery | None:
         "video": video_data(media),
         "progress": progress.as_data(record, media),
     }
+    if record.context:
+        payload["ctx"] = record.context
     try:
         with transaction.atomic():
             delivery = WebhookDelivery.objects.create(
                 integration=integration, event="video.completed",
-                subject=completed_subject(media.uid, identity.pk), url=integration.webhook_url, payload=payload,
+                subject=completed_subject(media.uid, identity.pk, record.context),
+                url=integration.webhook_url, payload=payload,
             )
     except IntegrityError:  # told already
         return None
@@ -135,19 +141,24 @@ def notify_completed(record) -> WebhookDelivery | None:
     return delivery
 
 
-def completed_subject(media_uid: str, identity_id) -> str:
-    """What a video.completed delivery is about: the video and the person.
-    A video's id has no colon in it, so the person is all there is after it."""
-    return f"{media_uid}:{identity_id}"
+def completed_subject(media_uid: str, identity_id, context: str = "") -> str:
+    """What a video.completed delivery is about: the video, the person and,
+    when there is one, the lesson (as a short hash, so the subject stays within
+    its length). A video's id has no colon in it, so the person is all there is
+    after it, and the lesson's hash is the last part."""
+    if not context:
+        return f"{media_uid}:{identity_id}"
+    return f"{media_uid}:{identity_id}:{hashlib.sha256(context.encode()).hexdigest()[:16]}"
 
 
 def forget_person(identity) -> int:
     """Take away the news kept about a person who is being forgotten: each
     video.completed delivery names them and says what they watched, and the
-    page could send it again."""
+    page could send it again. Their lessons' news too: the person is the
+    segment before the lesson's hash, or the last one with none."""
     return WebhookDelivery.objects.filter(
+        Q(subject__endswith=completed_subject("", identity.pk)) | Q(subject__contains=f":{identity.pk}:"),
         integration_id=identity.integration_id, event="video.completed",
-        subject__endswith=completed_subject("", identity.pk),
     ).delete()[0]
 
 
@@ -170,9 +181,19 @@ def _person_deleted(sender, instance, **kwargs):
     forget_person(instance)
 
 
+def _person_going(sender, instance, **kwargs):
+    """Before a person's row goes, however it is asked for (one delete, a
+    queryset, the cascade of an integration), the row is held: Django deletes
+    their records of progress before the row itself, and the records must
+    wait for the person as they do in a notice (progress.lock_person)."""
+    from . import progress
+
+    progress.lock_person(instance)
+
+
 def connect() -> None:
     """Listen to the lives (apps.live.signals); called when the app is ready."""
-    from django.db.models.signals import post_delete
+    from django.db.models.signals import post_delete, pre_delete
 
     from apps.live import signals
 
@@ -181,6 +202,7 @@ def connect() -> None:
     # However a person goes (forgotten on the integration's page, deleted in
     # the Admin, or their account deleted and they with it), the news kept
     # about them goes too.
+    pre_delete.connect(_person_going, sender=ExternalIdentity, dispatch_uid="integrations.person_locked")
     post_delete.connect(_person_deleted, sender=ExternalIdentity, dispatch_uid="integrations.person_deleted")
     signals.live_started.connect(_started, dispatch_uid="integrations.live_started")
     signals.live_ended.connect(_ended, dispatch_uid="integrations.live_ended")

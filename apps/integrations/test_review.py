@@ -217,12 +217,13 @@ class ArchivedTests(ReviewTestCase):
                                     "status": "s", "stages": [{"id": "e1", "name": "E", "course_ids": ["g"]}]})
         self.assertEqual(self.items("path:t1"), [])
 
-    def test_a_draft_is_chosen_over_an_archived_higher_version(self):
+    def test_a_draft_is_not_played_even_over_an_archived_higher_version(self):
+        # Only a published version is played: with none, the playlist is empty.
         self.make_media("m1")
         self.make_media("m2")
         self.send("course.upserted", self.course("h-v1", "h", 1, "draft", [self.lesson("l1", 1, "m1")]))
         self.send("course.upserted", self.course("h-v2", "h", 2, "archived", [self.lesson("l1", 1, "m2")]))
-        self.assertEqual(self.items("course:h"), ["m1"])
+        self.assertEqual(self.items("course:h"), [])
 
 
 class TrainingTests(ReviewTestCase):

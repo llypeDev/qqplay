@@ -36,4 +36,5 @@ CMD ["gunicorn", "config.wsgi:application", \
      "--workers", "3", \
      "--timeout", "120", \
      "--access-logfile", "-", \
+     "--logger-class", "config.gunicorn_log.Logger", \
      "--error-logfile", "-"]

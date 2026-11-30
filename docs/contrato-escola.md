@@ -81,6 +81,8 @@ Lição não tem aviso próprio: qualquer mudança de lição (criar, editar, mo
 ```
 `course_ids` são **famílias** de curso (o curso sem a versão). Etapa é o que a Escola chama de módulo da trilha.
 
+`status` da trilha: `draft` ou `published`. Só a trilha `published` vira playlist com itens (os das suas etapas, na ordem). Trilha `draft` vira playlist vazia, sob o título dela. Dentro de uma trilha publicada, cada família de curso entra com os itens da sua versão publicada (ver a versão de curso abaixo).
+
 ### `data` de versão de curso
 
 ```json
@@ -99,7 +101,7 @@ Lição não tem aviso próprio: qualquer mudança de lição (criar, editar, mo
   ]
 }
 ```
-`status`: `draft`, `review`, `approved`, `published` ou `archived`. `kind`: `video`, `audio`, `pdf`, `text` ou `quiz`. Gabarito, perguntas e respostas **nunca** vão para a plataforma. `media_id` é o id da mídia **na Escola**; a plataforma a reconhece pelo envio da seção 5.
+`status`: `draft`, `review`, `approved`, `published` ou `archived`. Só a versão `published` entra em playlist: a playlist do curso segue a versão publicada de número mais alto; sem versão publicada, a playlist do curso fica vazia, sob o título da versão de número mais alto. Uma família sem versão publicada não traz itens para as trilhas. `kind`: `video`, `audio`, `pdf`, `text` ou `quiz`. Gabarito, perguntas e respostas **nunca** vão para a plataforma. `media_id` é o id da mídia **na Escola**; a plataforma a reconhece pelo envio da seção 5.
 
 ### `data` de treinamento
 
@@ -151,7 +153,7 @@ Apagar: quando a mídia some da Escola, vai `media.deleted` (seção 4); a plata
 Enquanto a mídia da lição não está `ready` na plataforma (ou com a integração desligada), a Escola toca a **própria cópia**, como hoje. Quando está `ready`, a lição de vídeo ou áudio passa a tocar pelo **embed** da plataforma (`embed_url`), num `<iframe>` com `title`, `allow="autoplay; fullscreen; picture-in-picture"`. PDF continua sendo exibido pela Escola.
 
 Identidade do aluno no player: a Escola gera, no servidor, um token de pessoa e o entrega ao quadro por `postMessage` (nunca na URL):
-- HS256 com o segredo, `kid` = chave; claims `sub` (um **pseudônimo estável** da pessoa, gerado pela Escola como HMAC do id interno com um sal guardado na configuração da integração; nunca o id cru, CPF, chapa ou e-mail, porque em contas vindas do RM o id é a própria chapa), `name`, `exp` ≤ 10 min, `groups` (para live: `["ev-<id do treinamento>"]`; para aula: `[]`), `moderator: true` só para o facilitador do treinamento e o T&D.
+- HS256 com o segredo, `kid` = chave; claims `sub` (um **pseudônimo estável** da pessoa, gerado pela Escola como HMAC do id interno com um sal guardado na configuração da integração; nunca o id cru, CPF, chapa ou e-mail, porque em contas vindas do RM o id é a própria chapa), `name`, `exp` ≤ 10 min, `groups` (para live: `["ev-<id do treinamento>"]`; para aula: `[]`), `moderator: true` só para o facilitador do treinamento e o T&D. `name` é obrigatório em todo token de pessoa (aula e treinamento); a plataforma recusa o token sem ele. `ctx` (opcional; acréscimo da versão 1): presente só nas aulas. Identifica a aula em que a pessoa assiste à mídia, para que a mesma mídia em aulas diferentes seja contada em separado. Forma: `aula.` seguido de 22 caracteres base64url, derivados pelo HMAC-SHA256 do sal da configuração sobre `courseId` e `lessonId`. A plataforma aceita qualquer `ctx` de até 64 caracteres (letras, dígitos, `.`, `_` e `-`); outro valor recusa o token com 401. Treinamentos não levam `ctx`. Sem `ctx`, o progresso é o que não é de aula (treinamentos e visitas).
 - Mensagens do quadro (origem = endereço da plataforma; a Escola confere `event.origin` e `event.source`): `qqplay:ready`, `qqplay:token-needed`, `qqplay:progress`, `qqplay:completed`, `qqplay:error`. Elas só atualizam a tela. Outras mensagens que o quadro envie (`qqplay:loaded`, `qqplay:signed-in`, `qqplay:status`) não mudam nada na Escola e são ignoradas.
 - Mensagem da Escola para o quadro: `{"type": "qqplay:token", "token": "<JWT>"}`, enviada com `postMessage` tendo como alvo exatamente a origem da plataforma, ao receber `qqplay:ready` e a cada `qqplay:token-needed`.
 
@@ -159,9 +161,11 @@ Identidade do aluno no player: a Escola gera, no servidor, um token de pessoa e 
 
 A Escola **não** confia no navegador para dar XP, moedas ou certificado. Para concluir uma aula de vídeo ou áudio tocada pela plataforma, o servidor da Escola consulta:
 
-`GET /api/integrations/v1/videos/<id da mídia na plataforma>/progress/?student=<sub>` → `{"progress": [{"student", "seconds", "duration", "percent", "position", "completed", "completed_at"}]}`
+`GET /api/integrations/v1/videos/<id da mídia na plataforma>/progress/?student=<sub>&ctx=<ctx>` → `{"video", "ctx", "duration", "complete_at", "total", "page", "progress": [{"student", "name", "ctx", "seconds", "duration", "percent", "position", "completed", "completed_at", "started_at", "last_seen_at"}]}`
 
-e conclui quando `completed` é verdadeiro e `seconds ≥ 90%` da duração. O `student` é o mesmo pseudônimo do `sub`. O sal do pseudônimo não muda ao trocar o segredo; se ele se perder, a plataforma passa a ver pessoas novas e o progresso anterior fica órfão.
+Com `ctx`, a resposta traz só o progresso daquela aula: o `ctx` vem ecoado no topo e em cada linha, e um `ctx` sem registros devolve `progress: []`. Sem `ctx`, traz só o progresso que não é de aula. Um `ctx` mal formado devolve 400, com `field: "ctx"`. A lista vem em páginas de 200 (`total` e `page`). A Escola confere que o `ctx` da resposta é o pedido; se não for, é falha de integração e a lição não conclui.
+
+A conclusão de uma aula usa `completed` verdadeiro e `seconds ≥ 90%` da duração, no mesmo `ctx`. O `student` é o mesmo pseudônimo do `sub`. O sal do pseudônimo não muda ao trocar o segredo; se ele se perder, a plataforma passa a ver pessoas novas e o progresso anterior fica órfão.
 
 Casos de falha definitiva da Escola, sem nova tentativa: arquivo ausente no disco, conversão `failed` na plataforma e mídia que não fica pronta depois de 96 consultas. `404` em `media.deleted` conta como sucesso (já não existe).
 
@@ -177,7 +181,7 @@ Presença de treinamento online: `GET /api/integrations/v1/lives/<id da live>/at
 **Plataforma**
 - Idempotência por `event_id` e por `revision` de entidade; por `external_id` nos arquivos.
 - Tudo o que vier da Escola é privado e só abre para pessoas DESSA integração (e, nas lives, só para a turma do treinamento). Outra integração, mesmo do mesmo dono, não lê, não lista, não altera e não exibe esse conteúdo, e o estúdio da plataforma não permite torná-lo público.
-- Organização livre (hoje: cada versão publicada de curso e cada trilha viram playlists; cada treinamento online vira uma live), sem exigir mudança na Escola.
+- Organização livre (hoje: a versão publicada de cada curso e cada trilha publicada viram playlists; cada treinamento online vira uma live), sem exigir mudança na Escola.
 - Resposta em até 10 s (processamento pesado, como conversão de vídeo, fica para depois).
 
 ## 9. Fora deste contrato

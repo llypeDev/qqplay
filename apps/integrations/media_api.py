@@ -105,6 +105,9 @@ def _watched(row, media: Media, **more) -> dict:
 def progress(request, uid: str):
     """What the person signed in watched of the video.
 
+    The lesson is the session's (sessions.py): the same video in two lessons
+    is counted apart.
+
     GET   where they are: {"seconds", "duration", "percent", "position",
           "completed", "completed_at", "complete_at"}
     POST  a notice from the player, {"position": 61.2, "from": 51.2,
@@ -122,7 +125,7 @@ def progress(request, uid: str):
     if identity is None:
         return JsonResponse({"detail": _("Sign in to have what you watch counted."), "code": "signin"}, status=403)
     if request.method == "GET":
-        return JsonResponse(_watched(watching.find(identity, media), media))
+        return JsonResponse(_watched(watching.find(identity, media, embed.context), media))
     if request.method != "POST":
         return JsonResponse({"detail": _("Not allowed.")}, status=405)
     if not watching.tracks(media):
@@ -145,7 +148,7 @@ def progress(request, uid: str):
         data = None
     try:
         start, end, position = watching.read(data)
-        outcome = watching.report(identity, media, start, end, position)
+        outcome = watching.report(identity, media, start, end, position, context=embed.context)
     except watching.ProgressError as error:
         return JsonResponse({"detail": str(error), "code": error.code}, status=400)
     return JsonResponse(_watched(

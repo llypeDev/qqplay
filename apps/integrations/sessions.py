@@ -44,6 +44,8 @@ class EmbedContext:
 
     integration: Integration
     identity: ExternalIdentity | None
+    #: The lesson the session was issued in ("" for none): see tokens.py, ``ctx``.
+    context: str = ""
 
     def grants_live(self, live) -> bool:
         """The live is the integration owner's, and for the person's classes."""
@@ -65,57 +67,66 @@ class EmbedContext:
         return bool(self.identity and self.identity.is_moderator and self.grants_live(live))
 
 
-def issue(identity: ExternalIdentity, secret_version: str = "", method: str = "token", lifetime: int = LIFETIME) -> str:
+def issue(identity: ExternalIdentity, secret_version: str = "", method: str = "token", lifetime: int = LIFETIME,
+          context: str = "") -> str:
     """A session for the person. It remembers which secret signed the token
     it came from, so it ends when that secret stops being accepted, and when
     it was made, so blocking the person or turning the integration off ends
     it for good. One made without a token (``method`` "email" or "declared")
-    has nothing to do with the secret and outlives its replacement."""
+    has nothing to do with the secret and outlives its replacement. ``context``
+    is the lesson the person is in, if the token named one: the session keeps
+    it, so every request it makes is about that lesson's record."""
     integration = identity.integration
-    return signing.dumps(
-        {
-            "u": str(identity.user_id),
-            "i": str(integration.pk),
-            "v": (secret_version or integration.secret_version) if method == "token" else "",
-            "t": int(time.time()),
-            "m": method,
-            "l": lifetime,
-        },
-        salt=SALT,
-    )
+    data = {
+        "u": str(identity.user_id),
+        "i": str(integration.pk),
+        "v": (secret_version or integration.secret_version) if method == "token" else "",
+        "t": int(time.time()),
+        "m": method,
+        "l": lifetime,
+    }
+    if context:
+        data["c"] = context
+    return signing.dumps(data, salt=SALT)
 
 
-def load(token: str) -> ExternalIdentity | None:
+def load_with_context(token: str) -> tuple[ExternalIdentity | None, str]:
+    """The person a session belongs to and the lesson it was issued in ("" for
+    none), or (None, "") when it is no longer a session."""
     try:
         data = signing.loads(token, salt=SALT, max_age=EMAIL_LIFETIME)
     except signing.BadSignature:
-        return None
+        return None, ""
     identity = (
         ExternalIdentity.objects.select_related("user", "integration")
         .filter(user_id=data.get("u"), integration_id=data.get("i"))
         .first()
     )
     if identity is None or identity.is_blocked or not identity.user.is_active:
-        return None
+        return None, ""
     integration = identity.integration
     versions = {Integration.version_of(secret) for secret in integration.secrets_in_force()}
     by_token = (data.get("m") or "token") == "token"
     if not integration.is_active or (by_token and data.get("v") not in versions):
-        return None
+        return None, ""
     made = data.get("t") or 0
     # Sessions from before they carried their own length last the usual one;
     # with no date of their own, the signature's is all there is.
     if made and time.time() > made + (data.get("l") or LIFETIME):
-        return None
+        return None, ""
     if not made and (data.get("l") or LIFETIME) <= LIFETIME:
         try:
             signing.loads(token, salt=SALT, max_age=LIFETIME)
         except signing.BadSignature:
-            return None
+            return None, ""
     for since in (integration.sessions_since, identity.sessions_since):
         if since is not None and made < since.timestamp():
-            return None
-    return identity
+            return None, ""
+    return identity, str(data.get("c") or "")
+
+
+def load(token: str) -> ExternalIdentity | None:
+    return load_with_context(token)[0]
 
 
 def confine(request, owner_id) -> None:
@@ -178,10 +189,10 @@ def embed_api(view):
     @wraps(view)
     def wrapper(request, *args, **kwargs):
         token = _bearer(request)
-        identity = load(token) if token else None
+        identity, context = load_with_context(token) if token else (None, "")
         if identity is not None:
             request.user = identity.user
-            request.embed = EmbedContext(identity.integration, identity)
+            request.embed = EmbedContext(identity.integration, identity, context)
         else:
             request.user = AnonymousUser()
             request.embed = None
