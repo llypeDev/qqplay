@@ -650,6 +650,8 @@ class SchoolPath(models.Model):
     school_id = models.CharField(max_length=200, verbose_name=_("id on the school's side"))
     title = models.CharField(max_length=255, verbose_name=_("title"))
     description = models.TextField(blank=True, verbose_name=_("description"))
+    #: As the school sent it. Only a published path has its media in its playlist.
+    status = models.CharField(max_length=50, blank=True, default="", verbose_name=_("status"))
     stages = models.JSONField(default=list, verbose_name=_("stages"))
 
     class Meta:

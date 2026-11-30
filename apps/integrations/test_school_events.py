@@ -327,19 +327,24 @@ class CoursePlaylistTests(SchoolTestCase):
                                                  lessons=[self.lesson("l1", "video", 1, "m2")]))
         self.assertEqual(self.items("course:a-ponte"), ["m2"])
 
-    def test_without_a_published_version_the_highest_version_is_used(self):
+    def test_without_a_published_version_the_playlist_is_empty_under_the_highest_title(self):
         self.make_media("m1")
         self.make_media("m2")
-        self.make_media("m3")
-        self.send("course.upserted", self.course("f-v1", family="f", version=1, status="draft",
+        self.send("course.upserted", self.course("f-v1", family="f", version=1, status="draft", title="Antigo",
                                                  lessons=[self.lesson("l1", "video", 1, "m1")]))
-        self.send("course.upserted", self.course("f-v2", family="f", version=2, status="draft",
+        self.send("course.upserted", self.course("f-v2", family="f", version=2, status="draft", title="Novo",
                                                  lessons=[self.lesson("l1", "video", 1, "m2")]))
-        self.assertEqual(self.items("course:f"), ["m2"])
+        # Drafts are not played: the playlist is empty, under the highest version's title.
+        self.assertEqual(self.items("course:f"), [])
+        self.assertEqual(self.playlist_ref("course:f").playlist.title, "Curso: Novo")
+        # A draft course does not put its media in a path either.
+        self.send("path.upserted", self.path("t1", [self.stage("e1", ["f"])]))
+        self.assertEqual(self.items("path:t1"), [])
         # A published version wins over a higher draft.
-        self.send("course.upserted", self.course("f-v1", family="f", version=1, status="published",
+        self.send("course.upserted", self.course("f-v1", family="f", version=1, status="published", title="Antigo",
                                                  lessons=[self.lesson("l1", "video", 1, "m1")]), revision=2)
         self.assertEqual(self.items("course:f"), ["m1"])
+        self.assertEqual(self.items("path:t1"), ["m1"])
 
     def test_a_media_item_that_arrives_later_joins_the_playlist(self):
         self.send("course.upserted", self.course("a-ponte-v1", lessons=[
@@ -383,6 +388,22 @@ class PathAndMediaTests(SchoolTestCase):
         self.assertEqual(self.items("path:t1"), ["m1", "m2", "m3", "m4"])
         ref = self.playlist_ref("path:t1")
         self.assertEqual((ref.playlist.title, ref.playlist.visibility), ("Trilha: Trilha A", "private"))
+
+    def test_a_path_that_is_not_published_has_an_empty_playlist(self):
+        self.make_media("m1")
+        self.send("course.upserted", self.course("a-v1", family="a", lessons=[self.lesson("l1", "video", 1, "m1")]))
+        draft = self.path("t1", [self.stage("e1", ["a"])]) | {"status": "draft"}
+        self.send("path.upserted", draft)
+        self.assertEqual(self.items("path:t1"), [])
+        self.assertEqual(self.playlist_ref("path:t1").playlist.title, "Trilha: Trilha A")
+        # A course of the path changes: the draft's playlist stays empty.
+        self.send("course.upserted", self.course("a-v2", family="a", version=2, lessons=[
+            self.lesson("l1", "video", 1, "m1")]), revision=2)
+        self.assertEqual(self.items("path:t1"), [])
+        self.send("path.upserted", self.path("t1", [self.stage("e1", ["a"])]), revision=2)
+        self.assertEqual(self.items("path:t1"), ["m1"])
+        self.send("path.upserted", draft, revision=3)
+        self.assertEqual(self.items("path:t1"), [])
 
     def test_a_deleted_path_loses_its_playlist_and_keeps_its_media(self):
         self.make_media("m1")

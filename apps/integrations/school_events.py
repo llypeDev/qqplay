@@ -12,10 +12,12 @@ that thing and an ``event_id`` that names the message:
 What each thing becomes here. The school does not know, and need not know:
 
 * a course version is kept, and the family's playlist ``course:<family>``
-  holds the video, audio and PDF lessons of its published version (the highest
-  version that is not archived when none is published), in order, each as the media item the school
-  sent under ``media:<media_id>``. A lesson whose file has not arrived yet is
-  left out, and joins the playlist when it does (``media_arrived``);
+  holds the video, audio and PDF lessons of its highest published version, in
+  order, each as the media item the school sent under ``media:<media_id>``. A
+  family with no published version (drafts, reviews, archived ones) has an
+  empty playlist, under the title of its highest version: nothing that is not
+  published is played. A lesson whose file has not arrived yet is left out,
+  and joins the playlist when it does (``media_arrived``);
 * a path is kept, and its playlist ``path:<id>`` holds the playable media of
   its courses, in the order of the stages and of ``course_ids``, each media
   item once;
@@ -103,7 +105,6 @@ MODALITIES = ("online", "presencial")
 #: The statuses of a training in the contract (section 4). "cancelado" cancels it.
 EVENT_STATUSES = ("agendado", "realizado", "cancelado")
 CANCELLED = "cancelado"
-ARCHIVED = "archived"
 MEDIA_PREFIX = "media:"
 
 #: The thing each type of event is about: its revisions are kept per thing.
@@ -368,7 +369,10 @@ def _record(integration, event_id: str, kind: str, revision: int, payload: dict)
 def _handle_path(integration, data: dict) -> dict:
     path, _created = SchoolPath.objects.update_or_create(
         integration=integration, school_id=data["id"],
-        defaults={"title": data["title"], "description": data["description"], "stages": data["stages"]},
+        defaults={
+            "title": data["title"], "description": data["description"], "status": data["status"],
+            "stages": data["stages"],
+        },
     )
     refresh_path(integration, path)
     return {}
@@ -483,16 +487,14 @@ def _drop_playlist(integration, external_id: str) -> None:
 
 
 def _chosen_version(integration, family_id: str):
-    """The version a family's playlist follows: the highest published one, or the
-    highest one that is not archived when none is published. None when every
-    version is archived (or there is none): the course then has no items, and
-    it is in no path."""
-    versions = [
+    """The version a family's playlist follows: the highest published one. None
+    when the family has none (only drafts, reviews or archived versions, or no
+    version at all): the course then has no items, and it is in no path."""
+    published = [
         version for version in SchoolCourseVersion.objects.filter(integration=integration, family_id=family_id)
-        if version.status != ARCHIVED
+        if version.status == PUBLISHED
     ]
-    published = [version for version in versions if version.status == PUBLISHED]
-    return max(published or versions, key=lambda version: (version.version, version.school_id), default=None)
+    return max(published, key=lambda version: (version.version, version.school_id), default=None)
 
 
 def _lesson_media(integration, lessons: list[dict]) -> list[Media]:
@@ -541,7 +543,7 @@ def refresh_course(integration, family_id: str) -> None:
             _lesson_media(integration, version.lessons),
         )
         return
-    # Only archived versions: the course keeps its playlist, empty, under the
+    # No published version: the course keeps its playlist, empty, under the
     # title of its highest version. No version at all: the playlist goes.
     latest = (
         SchoolCourseVersion.objects.filter(integration=integration, family_id=family_id)
@@ -554,9 +556,11 @@ def refresh_course(integration, family_id: str) -> None:
 
 
 def refresh_path(integration, path: SchoolPath) -> None:
+    # A path that is not published (a draft, a review) keeps its playlist, empty,
+    # as a course without a published version does (refresh_course).
+    medias = _path_media(integration, path.stages) if path.status == PUBLISHED else []
     put_playlist(
-        integration, f"path:{path.school_id}", f"Trilha: {path.title}", path.description,
-        _path_media(integration, path.stages),
+        integration, f"path:{path.school_id}", f"Trilha: {path.title}", path.description, medias,
     )
 
 
