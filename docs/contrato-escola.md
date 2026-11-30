@@ -81,6 +81,8 @@ Lição não tem aviso próprio: qualquer mudança de lição (criar, editar, mo
 ```
 `course_ids` são **famílias** de curso (o curso sem a versão). Etapa é o que a Escola chama de módulo da trilha.
 
+`status` da trilha: `draft` ou `published`. Só a trilha `published` vira playlist com itens (os das suas etapas, na ordem). Trilha `draft` vira playlist vazia, sob o título dela. Dentro de uma trilha publicada, cada família de curso entra com os itens da sua versão publicada (ver a versão de curso abaixo).
+
 ### `data` de versão de curso
 
 ```json
@@ -99,7 +101,7 @@ Lição não tem aviso próprio: qualquer mudança de lição (criar, editar, mo
   ]
 }
 ```
-`status`: `draft`, `review`, `approved`, `published` ou `archived`. `kind`: `video`, `audio`, `pdf`, `text` ou `quiz`. Gabarito, perguntas e respostas **nunca** vão para a plataforma. `media_id` é o id da mídia **na Escola**; a plataforma a reconhece pelo envio da seção 5.
+`status`: `draft`, `review`, `approved`, `published` ou `archived`. Só a versão `published` entra em playlist: a playlist do curso segue a versão publicada de número mais alto; sem versão publicada, a playlist do curso fica vazia, sob o título da versão de número mais alto. Uma família sem versão publicada não traz itens para as trilhas. `kind`: `video`, `audio`, `pdf`, `text` ou `quiz`. Gabarito, perguntas e respostas **nunca** vão para a plataforma. `media_id` é o id da mídia **na Escola**; a plataforma a reconhece pelo envio da seção 5.
 
 ### `data` de treinamento
 
@@ -179,7 +181,7 @@ Presença de treinamento online: `GET /api/integrations/v1/lives/<id da live>/at
 **Plataforma**
 - Idempotência por `event_id` e por `revision` de entidade; por `external_id` nos arquivos.
 - Tudo o que vier da Escola é privado e só abre para pessoas DESSA integração (e, nas lives, só para a turma do treinamento). Outra integração, mesmo do mesmo dono, não lê, não lista, não altera e não exibe esse conteúdo, e o estúdio da plataforma não permite torná-lo público.
-- Organização livre (hoje: cada versão publicada de curso e cada trilha viram playlists; cada treinamento online vira uma live), sem exigir mudança na Escola.
+- Organização livre (hoje: a versão publicada de cada curso e cada trilha publicada viram playlists; cada treinamento online vira uma live), sem exigir mudança na Escola.
 - Resposta em até 10 s (processamento pesado, como conversão de vídeo, fica para depois).
 
 ## 9. Fora deste contrato
