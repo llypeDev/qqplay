@@ -20,11 +20,11 @@
  *     </video>
  *   </div>
  *
- * The school may take two things off its frame (apps.integrations, the claim
- * "player"): data-speed="0" (no speed menu, no speed keys, normal speed only)
- * and data-stats="0" (no "stats for nerds"). Left out, both are offered. The
- * server gives the choice; a session that arrives later calls
- * AkonPlayer.restrict(scope, {speed, stats}).
+ * The school may take six things off its frame (apps.integrations, the claim
+ * "player"): data-speed, data-stats, data-captions, data-quality, data-pip and
+ * data-fullscreen, each "0" to take it off. Left out, everything is offered.
+ * Speed never changes in a live. The server gives the choice; a session that
+ * arrives later calls AkonPlayer.restrict(scope, {...}), which only takes off.
  *
  * Live streams (data-live="1", or detected from the playlist) get a seek bar
  * over the window the server keeps, a LIVE button that jumps to the newest
@@ -360,6 +360,10 @@
       // The school's choice (see the header): on unless the frame says "0".
       allowSpeed: d.speed !== "0",
       allowStats: d.stats !== "0",
+      allowCaptions: d.captions !== "0",
+      allowQuality: d.quality !== "0",
+      allowPip: d.pip !== "0",
+      allowFullscreen: d.fullscreen !== "0",
       brandUrl: d.brandUrl || "",
       brandLabel: d.brandLabel || "",
       visualizer: flag(d.visualizer),
@@ -396,6 +400,7 @@
     this.targetDuration = 0;
     root.__akonPlayer = this;
     this.opts = readOptions(root, this.video);
+    if (!this.opts.allowPip) this.video.disablePictureInPicture = true;
     this.mount();
   }
 
@@ -1159,7 +1164,7 @@
     on(video, "ratechange", function () {
       // Normal speed only where the school says so, whatever changed it (the
       // console too): it goes back to 1 and that is not saved as the reader's rate.
-      if (!self.opts.allowSpeed) {
+      if (!self.canSpeed()) {
         if (video.playbackRate !== 1) video.playbackRate = 1;
         return;
       }
@@ -1477,15 +1482,20 @@
     if (this.theaterBtn && load("theater", false) === true) this.setTheater(true, false);
   };
 
+  // Speed can change only where the school allows it and never in a live.
+  Player.prototype.canSpeed = function () {
+    return !!this.opts.allowSpeed && !this.live;
+  };
+
   Player.prototype.applyRate = function () {
-    if (!this.opts.allowSpeed) this.rate = 1;
+    if (!this.canSpeed()) this.rate = 1;
     if (!this.rate) return;
     this.video.defaultPlaybackRate = this.rate;
     if (this.video.playbackRate !== this.rate) this.video.playbackRate = this.rate;
   };
 
   Player.prototype.setRate = function (rate) {
-    if (!this.opts.allowSpeed) return;
+    if (!this.canSpeed()) return;
     this.rate = rate;
     this.applyRate();
     this.flash(rate + "×", "speed");
@@ -1494,12 +1504,25 @@
   // The school's choice for this frame (see the header). It only takes things
   // off: a choice made for the frame holds until the page is loaded again, so
   // a later answer without it (a session that ended) cannot give them back.
+  var OFFER_KEYS = {
+    speed: "allowSpeed", stats: "allowStats", captions: "allowCaptions",
+    quality: "allowQuality", pip: "allowPip", fullscreen: "allowFullscreen",
+  };
+
   Player.prototype.restrict = function (offer) {
-    if (offer && offer.speed === false) this.opts.allowSpeed = false;
-    if (offer && offer.stats === false) this.opts.allowStats = false;
+    var o = this.opts;
+    Object.keys(OFFER_KEYS).forEach(function (name) {
+      if (offer && offer[name] === false) o[OFFER_KEYS[name]] = false;
+    });
     this.applyRate();
-    if (!this.opts.allowStats && this.statsOn) this.toggleStats(false);
-    if (!this.opts.allowSpeed && this.menu && this.menu.getAttribute("data-page") === "speed") {
+    if (!o.allowStats && this.statsOn) this.toggleStats(false);
+    if (!o.allowCaptions && this.activeTrack) this.selectTrack(null, false);
+    if (!o.allowCaptions && this.ccBtn) this.ccBtn.hidden = true;
+    this.enforceTrackModes();
+    if (!o.allowPip) this.video.disablePictureInPicture = true;
+    if (this.pipBtn) this.pipBtn.hidden = !o.allowPip;
+    if (this.fsBtn && !o.allowFullscreen) this.fsBtn.hidden = true;
+    if (!this.canSpeed() && this.menu && this.menu.getAttribute("data-page") === "speed") {
       this.renderMenu("main");
     }
   };
@@ -1867,7 +1890,7 @@
         var track = tracks[i];
         if (track.kind === "subtitles" || track.kind === "captions") self.trackList.push(track);
       }
-      if (self.ccBtn) self.ccBtn.hidden = self.trackList.length === 0;
+      if (self.ccBtn) self.ccBtn.hidden = self.trackList.length === 0 || !self.opts.allowCaptions;
       if (self.activeTrack && self.trackList.indexOf(self.activeTrack) < 0) self.activeTrack = null;
     };
     collect();
@@ -1882,7 +1905,8 @@
     } else if (!preference) {
       chosen = this.defaultTrack();
     }
-    this.selectTrack(chosen, false);
+    // Where the school takes captions off, no track is chosen (nor shown).
+    this.selectTrack(this.opts.allowCaptions ? chosen : null, false);
 
     if (tracks.addEventListener) {
       on(tracks, "addtrack", function () {
@@ -1907,11 +1931,16 @@
   };
 
   Player.prototype.enforceTrackModes = function () {
-    var active = this.activeTrack;
-    this.trackList.forEach(function (track) {
+    var active = this.opts.allowCaptions ? this.activeTrack : null;
+    var tracks = this.video.textTracks || [];
+    // Every caption track of the video, the native ones too: with the school's
+    // choice a track is off unless it is the one the viewer chose.
+    for (var i = 0; i < tracks.length; i++) {
+      var track = tracks[i];
+      if (track.kind !== "subtitles" && track.kind !== "captions") continue;
       var wanted = track === active ? "hidden" : "disabled";
       if (track.mode !== wanted) track.mode = wanted;
-    });
+    }
   };
 
   Player.prototype.selectTrack = function (track, persist) {
@@ -1934,7 +1963,7 @@
   };
 
   Player.prototype.toggleCaptions = function () {
-    if (!this.trackList.length) return;
+    if (!this.trackList.length || !this.opts.allowCaptions) return;
     if (this.activeTrack) {
       this.selectTrack(null, true);
       this.flash(gettext("Subtitles off"), "cc");
@@ -2190,8 +2219,9 @@
           },
         }));
       }
-      if (this.levels().length > 1) {
+      if (this.levels().length > 1 && this.opts.allowQuality) {
         menu.appendChild(self.menuItem({
+          option: "quality",
           icon: "quality",
           label: gettext("Quality"),
           value: this.qualityLabel(),
@@ -2200,8 +2230,9 @@
           },
         }));
       }
-      if (this.trackList.length) {
+      if (this.trackList.length && this.opts.allowCaptions) {
         menu.appendChild(self.menuItem({
+          option: "captions",
           icon: "cc",
           label: gettext("Subtitles"),
           value: this.trackLabel(this.activeTrack),
@@ -2397,6 +2428,7 @@
 
   Player.prototype.canFullscreen = function () {
     var root = this.root;
+    if (!this.opts.allowFullscreen) return false;
     return !!(root.requestFullscreen || root.webkitRequestFullscreen || this.video.webkitEnterFullscreen);
   };
 
@@ -2410,6 +2442,7 @@
       }
       return;
     }
+    if (!this.opts.allowFullscreen) return;
     var request = root.requestFullscreen || root.webkitRequestFullscreen;
     if (request) {
       try {
@@ -2441,14 +2474,14 @@
   };
 
   Player.prototype.canPip = function () {
-    return !!(document.pictureInPictureEnabled && this.opts.kind !== "audio" &&
+    return !!(this.opts.allowPip && document.pictureInPictureEnabled && this.opts.kind !== "audio" &&
       typeof this.video.requestPictureInPicture === "function" && !this.video.disablePictureInPicture);
   };
 
   Player.prototype.togglePip = function () {
     if (document.pictureInPictureElement === this.video) {
       document.exitPictureInPicture().catch(noop);
-    } else if (typeof this.video.requestPictureInPicture === "function") {
+    } else if (this.opts.allowPip && typeof this.video.requestPictureInPicture === "function") {
       this.video.requestPictureInPicture().catch(noop);
     }
   };
@@ -2830,7 +2863,7 @@
         break;
       case "c":
       case "C":
-        if (!this.trackList.length) return false;
+        if (!this.trackList.length || !this.opts.allowCaptions) return false;
         this.toggleCaptions();
         break;
       case "t":
