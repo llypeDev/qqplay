@@ -509,6 +509,41 @@ class TokenLogTests(TestCase):
         self.assertIn(f"/media/s/[redigido]/media/2026/11/{self.uid}/clip.mp4", text)
         self.assertNotIn(self.token, text)
 
+    def test_the_error_log_keeps_the_token_out(self):
+        # gunicorn's worker writes "Error handling request <uri>" on a failed request
+        # (gunicorn/workers/base.py): every level of the error log is redacted.
+        Logger = _gunicorn_logger()
+
+        class Keep(logging.Handler):
+            def __init__(self):
+                super().__init__()
+                self.lines = []
+
+            def emit(self, record):
+                self.lines.append(record.getMessage())
+
+        keep = Keep()
+        errors = logging.getLogger(f"test.gunicorn.error.{self.uid}")
+        errors.addHandler(keep)
+        errors.setLevel(logging.DEBUG)
+        self.addCleanup(errors.removeHandler, keep)
+        logger = Logger.__new__(Logger)
+        logger.error_log = errors
+        logger.error("Error handling request %s", self.path)
+        logger.warning("Bad request %s", self.path)
+        logger.info("Request %s", self.path)
+        logger.debug("Request %s", self.path)
+        logger.critical("Request %s", self.path)
+        logger.log(logging.ERROR, "Request %s", self.path)
+        try:
+            raise RuntimeError("boom")
+        except RuntimeError:
+            logger.exception("Error handling request %s", self.path)
+        text = "\n".join(keep.lines)
+        self.assertEqual(len(keep.lines), 7)
+        self.assertIn(f"/media/s/[redigido]/media/2026/11/{self.uid}/clip.mp4", text)
+        self.assertNotIn(self.token, text)
+
     def test_the_console_keeps_the_token_out_of_a_refused_link(self):
         consoles = [handler for handler in logging.getLogger().handlers if isinstance(handler, logging.StreamHandler)]
         self.assertEqual(len(consoles), 1)
