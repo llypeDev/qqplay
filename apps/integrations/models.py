@@ -221,12 +221,19 @@ class Integration(models.Model):
         self.save(update_fields=["secret", "previous_secret", "previous_secret_until"])
 
     def grants_live(self, live) -> bool:
-        """The site's people may see this live even when it is private."""
-        return self.is_active and live.owner_id == self.owner_id
+        """The site's people may see this live even when it is private. A live
+        another school made (content_api) is that school's alone."""
+        return self.is_active and live.owner_id == self.owner_id and not self.made_elsewhere(live=live)
 
     def grants_media(self, media) -> bool:
-        """...and this video of the library, the live's recording included."""
-        return self.is_active and media.owner_id == self.owner_id
+        """...and this video of the library, the live's recording included, unless
+        another school made it."""
+        return self.is_active and media.owner_id == self.owner_id and not self.made_elsewhere(media=media)
+
+    def made_elsewhere(self, **link) -> bool:
+        """True when a school other than this integration made the object: its
+        ContentRef (link is media=, live= or playlist=) names that school."""
+        return ContentRef.objects.filter(**link).exclude(integration=self).exists()
 
 
 class ExternalIdentity(models.Model):
@@ -461,3 +468,215 @@ class LtiPlatform(models.Model):
 
     def __str__(self) -> str:
         return self.name or self.issuer
+
+
+class ContentRef(models.Model):
+    """What a school's external id stands for: the media item, playlist or
+    live it created on the school's behalf (content_api.py). The school is
+    the source of truth and sends its desired state again whenever anything
+    changes, so each id names one object, whatever is sent twice.
+
+    One foreign key per kind, not a generic one, so that deleting the object
+    deletes its link too (CASCADE) and the database can check the pair.
+    """
+
+    class Kind(models.TextChoices):
+        MEDIA = "media", _("Media")
+        PLAYLIST = "playlist", _("Playlist")
+        LIVE = "live", _("Live")
+
+    integration = models.ForeignKey(
+        Integration, on_delete=models.CASCADE, related_name="content_refs", verbose_name=_("integration"),
+    )
+    kind = models.CharField(max_length=16, choices=Kind.choices, verbose_name=_("kind"))
+    external_id = models.CharField(max_length=200, verbose_name=_("id on the school's side"))
+    media = models.ForeignKey(
+        "media.Media", on_delete=models.CASCADE, null=True, blank=True, related_name="content_refs",
+        verbose_name=_("media item"),
+    )
+    playlist = models.ForeignKey(
+        "media.Playlist", on_delete=models.CASCADE, null=True, blank=True, related_name="content_refs",
+        verbose_name=_("playlist"),
+    )
+    live = models.ForeignKey(
+        "live.Live", on_delete=models.CASCADE, null=True, blank=True, related_name="content_refs",
+        verbose_name=_("live"),
+    )
+    created_at = models.DateTimeField(default=timezone.now, verbose_name=_("created at"))
+
+    class Meta:
+        verbose_name = _("content link")
+        verbose_name_plural = _("content links")
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["integration", "kind", "external_id"], name="one_content_ref_per_external_id",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(kind="media", media_id__isnull=False, playlist_id__isnull=True, live_id__isnull=True)
+                    | models.Q(kind="playlist", playlist_id__isnull=False, media_id__isnull=True, live_id__isnull=True)
+                    | models.Q(kind="live", live_id__isnull=False, media_id__isnull=True, playlist_id__isnull=True)
+                ),
+                name="content_ref_points_at_its_kind",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.kind} {self.external_id} ({self.integration})"
+
+    @property
+    def target(self):
+        return {"media": self.media, "playlist": self.playlist, "live": self.live}[self.kind]
+
+
+class ApiUpload(models.Model):
+    """An upload the school's server started (content_api.py): the upload
+    session that carries its bytes, and what the media item will be: the
+    external id it is filed under, its kind, title and description."""
+
+    session = models.OneToOneField(
+        "uploader.UploadSession", on_delete=models.CASCADE, related_name="api_upload",
+        verbose_name=_("upload"),
+    )
+    integration = models.ForeignKey(
+        Integration, on_delete=models.CASCADE, related_name="api_uploads", verbose_name=_("integration"),
+    )
+    external_id = models.CharField(max_length=200, verbose_name=_("id on the school's side"))
+    kind = models.CharField(max_length=16, verbose_name=_("type"))
+    title = models.CharField(max_length=255, verbose_name=_("title"))
+    description = models.TextField(blank=True, verbose_name=_("description"))
+    #: Why the school's file was turned away (say, a "document" that is not a
+    #: PDF). Its bytes are gone and it cannot be completed: the school starts
+    #: a new upload.
+    refused_reason = models.CharField(max_length=200, blank=True, verbose_name=_("refused because"))
+    created_at = models.DateTimeField(default=timezone.now, verbose_name=_("created at"))
+
+    class Meta:
+        verbose_name = _("upload from an integration")
+        verbose_name_plural = _("uploads from integrations")
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.external_id} ({self.integration})"
+
+
+class SchoolReceipt(models.Model):
+    """The answer given to one school event (school_events.py). The same event_id
+    is answered with it and applied no more. Kept 30 days (purge_receipts)."""
+
+    integration = models.ForeignKey(
+        Integration, on_delete=models.CASCADE, related_name="school_receipts", verbose_name=_("integration"),
+    )
+    event_id = models.CharField(max_length=36, verbose_name=_("event"))
+    kind = models.CharField(max_length=32, verbose_name=_("type"))
+    answer = models.JSONField(default=dict, verbose_name=_("answer"))
+    created_at = models.DateTimeField(default=timezone.now, db_index=True, verbose_name=_("created at"))
+
+    class Meta:
+        verbose_name = _("school event receipt")
+        verbose_name_plural = _("school event receipts")
+        constraints = [
+            models.UniqueConstraint(fields=["integration", "event_id"], name="one_school_receipt_per_event"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.kind} {self.event_id} ({self.integration})"
+
+
+class SchoolRevision(models.Model):
+    """The last revision applied for one thing of the school: a path, a course
+    version, a media item, a training. Kept for good, so an old event is stale."""
+
+    integration = models.ForeignKey(
+        Integration, on_delete=models.CASCADE, related_name="school_revisions", verbose_name=_("integration"),
+    )
+    entity = models.CharField(max_length=16, verbose_name=_("kind of thing"))
+    school_id = models.CharField(max_length=200, verbose_name=_("id on the school's side"))
+    revision = models.BigIntegerField(verbose_name=_("revision"))
+    updated_at = models.DateTimeField(default=timezone.now, verbose_name=_("updated at"))
+
+    class Meta:
+        verbose_name = _("school revision")
+        verbose_name_plural = _("school revisions")
+        constraints = [
+            models.UniqueConstraint(
+                fields=["integration", "entity", "school_id"], name="one_school_revision_per_thing",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.entity} {self.school_id} r{self.revision} ({self.integration})"
+
+
+class SchoolCourseVersion(models.Model):
+    """One version of a school course, as the school last sent it (the answer
+    key and any other field the platform does not use are not kept)."""
+
+    integration = models.ForeignKey(
+        Integration, on_delete=models.CASCADE, related_name="school_course_versions", verbose_name=_("integration"),
+    )
+    school_id = models.CharField(max_length=200, verbose_name=_("id on the school's side"))
+    family_id = models.CharField(max_length=200, verbose_name=_("course"))
+    version = models.PositiveIntegerField(verbose_name=_("version"))
+    status = models.CharField(max_length=16, verbose_name=_("status"))
+    title = models.CharField(max_length=255, verbose_name=_("title"))
+    description = models.TextField(blank=True, verbose_name=_("description"))
+    lessons = models.JSONField(default=list, verbose_name=_("lessons"))
+
+    class Meta:
+        verbose_name = _("school course version")
+        verbose_name_plural = _("school course versions")
+        constraints = [
+            models.UniqueConstraint(fields=["integration", "school_id"], name="one_school_course_version"),
+        ]
+        indexes = [models.Index(fields=["integration", "family_id"], name="school_course_family_idx")]
+
+    def __str__(self) -> str:
+        return f"{self.family_id} v{self.version} ({self.integration})"
+
+
+class SchoolPath(models.Model):
+    """A path of the school, as last sent: its stages and the courses of each."""
+
+    integration = models.ForeignKey(
+        Integration, on_delete=models.CASCADE, related_name="school_paths", verbose_name=_("integration"),
+    )
+    school_id = models.CharField(max_length=200, verbose_name=_("id on the school's side"))
+    title = models.CharField(max_length=255, verbose_name=_("title"))
+    description = models.TextField(blank=True, verbose_name=_("description"))
+    stages = models.JSONField(default=list, verbose_name=_("stages"))
+
+    class Meta:
+        verbose_name = _("school path")
+        verbose_name_plural = _("school paths")
+        constraints = [
+            models.UniqueConstraint(fields=["integration", "school_id"], name="one_school_path"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.title} ({self.integration})"
+
+
+class SchoolRebuild(models.Model):
+    """A rebuild of the school's playlists that is still owed: a media item of the
+    school arrived, and the playlists that list it must follow. It is written in the
+    arrival's own transaction and removed only once a rebuild has succeeded, so a
+    task that failed, or a message the queue lost, leaves it for the periodic sweep
+    (tasks.sweep_school_rebuilds)."""
+
+    integration = models.ForeignKey(
+        Integration, on_delete=models.CASCADE, related_name="school_rebuilds", verbose_name=_("integration"),
+    )
+    external_id = models.CharField(max_length=200, verbose_name=_("id on the school's side"))
+    requested_at = models.DateTimeField(default=timezone.now, db_index=True, verbose_name=_("requested at"))
+
+    class Meta:
+        verbose_name = _("school rebuild")
+        verbose_name_plural = _("school rebuilds")
+        constraints = [
+            models.UniqueConstraint(fields=["integration", "external_id"], name="one_school_rebuild_per_media"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.external_id} ({self.integration})"

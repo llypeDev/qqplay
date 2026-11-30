@@ -24,6 +24,7 @@ import json
 from functools import wraps
 
 from django.conf import settings
+from django.core.exceptions import RequestDataTooBig
 from django.db.models import Q
 from django.http import JsonResponse
 from django.utils import timezone
@@ -37,17 +38,125 @@ from apps.media.models import Media
 
 from . import enrolments, identities, tokens
 from . import progress as watching
+from .models import ContentRef
 from .webhooks import live_data
 
 VISIBILITIES = {choice for choice, _label in Media.Visibility.choices}
+
+#: The version of the school's contract this platform speaks (docs/contrato-escola.md).
+CONTRACT = 1
 
 
 def _error(message: str, status: int = 400) -> JsonResponse:
     return JsonResponse({"detail": message}, status=status)
 
 
-def server_api(view):
-    """Authenticate the site's server; the view gets the integration."""
+def _contract_answer(code: str, message: str, status: int) -> JsonResponse:
+    """An error of the contract's routes: code and message, and detail for the callers
+    that read it (docs/contrato-escola.md, section 4)."""
+    return JsonResponse({"code": code, "message": message, "detail": message}, status=status)
+
+
+class BadBody(Exception):
+    """A request body that is not a JSON object, or holds what no field may.
+    Raised by ``_body``; the views answer it with 400 (see ``server_api``)."""
+
+    def __init__(self, message: str, code: str = "bad_json", field: str = ""):
+        super().__init__(message)
+        self.message = message
+        self.code = code
+        self.field = field
+
+
+#: PostgreSQL refuses a NUL character in text; a lone surrogate cannot be stored.
+NUL = "\x00"
+#: How deep a body may nest. Deeper is refused before anything walks it.
+MAX_DEPTH = 64
+
+
+def _body_problem(value) -> str:
+    """What is wrong with a decoded body, or '': "nul" (PostgreSQL refuses a NUL
+    character in text, which would be a 500), "nested" (too deep), "encoding"
+    (a lone surrogate, which cannot be stored). Walks the body with a stack, so a
+    deeply nested body cannot exhaust the Python stack."""
+    stack = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > MAX_DEPTH:
+            return "nested"
+        if isinstance(item, str):
+            if NUL in item:
+                return "nul"
+            try:
+                item.encode("utf-8")
+            except UnicodeEncodeError:
+                return "encoding"
+        elif isinstance(item, dict):
+            for key, child in item.items():
+                stack.append((key, depth + 1))
+                stack.append((child, depth + 1))
+        elif isinstance(item, list):
+            stack.extend((child, depth + 1) for child in item)
+    return ""
+
+
+def _checked_body(data: dict) -> dict:
+    """The decoded body, or BadBody with the field "body" when it cannot be stored.
+    Every route that reads a JSON body goes through here (see _body)."""
+    problem = _body_problem(data)
+    if problem == "nul":
+        raise BadBody(_("Text cannot contain the NUL character."), "invalid", "body")
+    if problem == "nested":
+        raise BadBody(_("The body is nested too deeply."), "invalid", "body")
+    if problem == "encoding":
+        raise BadBody(_("Text must be valid Unicode."), "invalid", "body")
+    return data
+
+
+def _unstorable(text: str) -> bool:
+    """True for text PostgreSQL cannot store: a NUL character (psycopg refuses it
+    with a DataError, a 500), or a lone surrogate (not valid UTF-8)."""
+    if NUL in text:
+        return True
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
+def _input_refusal(kwargs: dict, query):
+    """Refuses what cannot be stored before any query runs: a path identifier (404,
+    as if no such item existed) or a query value (400, naming its field). None when
+    every value can be stored. The body is checked by _body."""
+    for value in kwargs.values():
+        if isinstance(value, str) and _unstorable(value):
+            return JsonResponse(
+                {"detail": _("Text cannot contain the NUL character."), "code": "not_found"}, status=404,
+            )
+    for key, values in query.lists():
+        if any(_unstorable(value) for value in values):
+            return JsonResponse(
+                {"detail": _("Text cannot contain the NUL character."), "code": "invalid", "field": key},
+                status=400,
+            )
+    return None
+
+
+def server_api(view=None, *, refuse_input: bool = True, contract: bool = False):
+    """Authenticate the site's server; the view gets the integration.
+
+    With refuse_input (the old routes), text in the path and the query that PostgreSQL
+    cannot store is refused before any query (_input_refusal). The content routes pass
+    False: they answer such text themselves, as 400 (content_api._contained).
+
+    With contract (the contract's routes, docs/contrato-escola.md section 4), every
+    error answer carries code and message (and detail, as before). The old routes keep
+    their answers unchanged.
+    """
+    if view is None:
+        return lambda inner: server_api(inner, refuse_input=refuse_input, contract=contract)
+
 
     @csrf_exempt
     @wraps(view)
@@ -57,8 +166,25 @@ def server_api(view):
         try:
             integration = tokens.verify_api(token)
         except tokens.TokenError as error:
+            if contract:
+                return _contract_answer("unauthorized", str(error), 401)
             return _error(str(error), 401)
-        response = view(request, integration, *args, **kwargs)
+        refusal = _input_refusal(kwargs, request.GET) if refuse_input else None
+        if refusal is not None:
+            refusal["Cache-Control"] = "no-store"
+            return refusal
+        try:
+            response = view(request, integration, *args, **kwargs)
+        except BadBody as bad:
+            answer = {"detail": bad.message, "code": bad.code}
+            if bad.field:
+                answer["field"] = bad.field
+            if contract:
+                answer["message"] = bad.message
+                answer.setdefault("field", "body")
+            response = JsonResponse(answer, status=400)
+        except RequestDataTooBig:  # the body is over what Django reads at once
+            response = JsonResponse({"detail": _("The body is too large."), "code": "too_large"}, status=413)
         response["Cache-Control"] = "no-store"
         return response
 
@@ -76,12 +202,25 @@ def _page(request, total: int, size: int) -> int:
     return min(max(1, page), pages + 1)
 
 
+def _shared_with(integration, queryset, link: str):
+    """What this integration may see of the owner's objects. Content another school
+    made (ContentRef; link is "live_id" or "media_id") is that school's alone; the
+    owner's own objects are shared, as they always were."""
+    elsewhere = ContentRef.objects.exclude(integration=integration).filter(**{f"{link}__isnull": False})
+    return queryset.exclude(pk__in=elsewhere.values(link))
+
+
 def _body(request) -> dict:
+    """The request's JSON object. Anything else is refused (BadBody), so a
+    PATCH with a broken body does not answer 200 having changed nothing. Text
+    that cannot be stored (NUL, a lone surrogate) is refused too: _checked_body."""
     try:
-        data = json.loads(request.body or b"{}")
-    except ValueError:
-        return {}
-    return data if isinstance(data, dict) else {}
+        data = json.loads(request.body)
+    except (ValueError, RecursionError) as exc:
+        raise BadBody(_("The body must be a JSON object.")) from exc
+    if not isinstance(data, dict):
+        raise BadBody(_("The body must be a JSON object."))
+    return _checked_body(data)
 
 
 def _live_out(live: Live, with_stream: bool = False) -> dict:
@@ -140,7 +279,13 @@ def about(request, integration):
     if request.method != "GET":
         return _error(_("Not allowed."), 405)
     return JsonResponse({
+        # The school's "Testar conexão" reads these at the top (contract, section 3).
+        "name": integration.name,
+        "key": integration.key,
+        "sites": integration.origin_list,
+        "contract": [CONTRACT],
         "portal": settings.PORTAL_NAME,
+        # The WordPress plugin reads the integration from here (wordpress/qqplay/includes/admin.php).
         "integration": {
             "name": integration.name,
             "key": integration.key,
@@ -153,7 +298,10 @@ def about(request, integration):
 @server_api
 def lives(request, integration):
     if request.method == "GET":
-        found = Live.objects.filter(owner_id=integration.owner_id).select_related("recording").order_by("-created_at")
+        found = (
+            _shared_with(integration, Live.objects.filter(owner_id=integration.owner_id), "live_id")
+            .select_related("recording").order_by("-created_at")
+        )
         status = request.GET.get("status")
         if status:
             found = found.filter(status=status)
@@ -172,7 +320,14 @@ def lives(request, integration):
 
 
 def _owned(integration, uid: str):
-    return Live.objects.filter(owner_id=integration.owner_id, uid=uid).select_related("recording").first()
+    return (
+        _shared_with(integration, Live.objects.filter(owner_id=integration.owner_id, uid=uid), "live_id")
+        .select_related("recording").first()
+    )
+
+
+def _school_refusal(message: str, field: str) -> JsonResponse:
+    return JsonResponse({"detail": message, "code": "invalid", "field": field}, status=400)
 
 
 @server_api
@@ -183,7 +338,15 @@ def live_detail(request, integration, uid: str):
     if request.method == "GET":
         return JsonResponse(_live_out(live, with_stream=True))
     if request.method == "PATCH":
-        problem = _apply(live, _body(request))
+        data = _body(request)
+        if ContentRef.objects.filter(live=live).exists():
+            # A live the school made stays private and in its classes: the school sends both.
+            if "visibility" in data and data["visibility"] != Media.Visibility.PRIVATE:
+                return _school_refusal(_("A live from the school is always private."), "visibility")
+            classes = data.get("classes")
+            if "classes" in data and parse_groups(classes if isinstance(classes, (list, str)) else []) != live.group_list:
+                return _school_refusal(_("The classes of a live from the school come from the school."), "classes")
+        problem = _apply(live, data)
         if problem:
             return _error(problem)
         live.save()
@@ -231,7 +394,7 @@ def live_attendance(request, integration, uid: str):
 @server_api
 def videos(request, integration):
     found = (
-        Media.objects.filter(owner_id=integration.owner_id, state=Media.State.READY)
+        _shared_with(integration, Media.objects.filter(owner_id=integration.owner_id, state=Media.State.READY), "media_id")
         .filter(Q(kind=Media.Kind.VIDEO) | Q(kind=Media.Kind.AUDIO))
         .order_by("-created_at")[:200]
     )
@@ -264,7 +427,7 @@ def video_progress(request, integration, uid: str):
     """
     if request.method != "GET":
         return _error(_("Not allowed."), 405)
-    media = Media.objects.filter(owner_id=integration.owner_id, uid=uid).first()
+    media = _shared_with(integration, Media.objects.filter(owner_id=integration.owner_id, uid=uid), "media_id").first()
     if media is None:
         return _error(_("No such video."), 404)
     found = watching.people(media, integration)

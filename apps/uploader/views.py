@@ -5,8 +5,10 @@
     DELETE /api/v1/uploads/<id>/            abandon the session and its bytes
     PUT    /api/v1/uploads/<id>/chunk/?index=N
     POST   /api/v1/uploads/<id>/complete/   turn the bytes into a media item
+
+The steps themselves live in services.py, shared with the school's server
+(apps/integrations/content_api.py).
 """
-from django.core.files import File
 from django.db import transaction
 from django.http import Http404
 from django.utils.translation import gettext as _
@@ -18,10 +20,9 @@ from rest_framework.views import APIView
 from apps.media.api import kind_for
 from apps.media.models import Category, Media
 
+from . import services
 from .models import UploadSession
-
-MAX_CHUNK = 32 * 1024 * 1024
-DEFAULT_CHUNK = 5 * 1024 * 1024
+from .services import UploadRefused
 
 
 class UploadSessionSerializer(serializers.ModelSerializer):
@@ -41,8 +42,12 @@ class UploadSessionSerializer(serializers.ModelSerializer):
 class StartUploadSerializer(serializers.Serializer):
     filename = serializers.CharField(max_length=255)
     total_size = serializers.IntegerField(min_value=1)
-    chunk_size = serializers.IntegerField(required=False, default=DEFAULT_CHUNK)
+    chunk_size = serializers.IntegerField(required=False, default=services.DEFAULT_CHUNK)
     content_type = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+def _refused(error: UploadRefused) -> Response:
+    return Response({"detail": error.message, **error.extra}, status=error.status)
 
 
 class StartUploadView(APIView):
@@ -52,17 +57,16 @@ class StartUploadView(APIView):
         payload = StartUploadSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
         data = payload.validated_data
-
-        if not 1024 * 1024 <= data["chunk_size"] <= MAX_CHUNK:
-            return Response({"detail": _("chunk_size out of range")}, status=400)
-
-        session = UploadSession.objects.create(
-            owner=request.user,
-            filename=data["filename"][:255],
-            content_type=data["content_type"][:120],
-            total_size=data["total_size"],
-            chunk_size=data["chunk_size"],
-        )
+        try:
+            session = services.start(
+                request.user,
+                filename=data["filename"],
+                total_size=data["total_size"],
+                chunk_size=data["chunk_size"],
+                content_type=data["content_type"],
+            )
+        except UploadRefused as error:
+            return _refused(error)
         return Response(UploadSessionSerializer(session).data, status=status.HTTP_201_CREATED)
 
 
@@ -93,44 +97,21 @@ class ChunkUploadView(APIView):
 
     def put(self, request, session_id):
         session = _session_for(request, session_id)
-        if session.completed:
-            return Response({"detail": _("This upload was already completed.")}, status=400)
-
         try:
             index = int(request.query_params.get("index", ""))
         except (TypeError, ValueError):
+            if session.completed:
+                return _refused(UploadRefused(_("This upload was already completed.")))
             return Response({"detail": _("The index query parameter is required.")}, status=400)
-
-        if index != session.next_index:
-            return Response(
-                {"detail": _("Chunk out of order."), "expected_index": session.next_index},
-                status=status.HTTP_409_CONFLICT,
-            )
 
         try:
             declared = int(request.META.get("CONTENT_LENGTH") or 0)
         except ValueError:
             declared = 0
-        if declared > MAX_CHUNK:
-            return Response({"detail": _("Chunk too large.")}, status=413)
-
-        # Read the raw stream rather than ``request.body``: the body accessor
-        # enforces DATA_UPLOAD_MAX_MEMORY_SIZE, which is smaller than the
-        # largest chunk this endpoint accepts.
-        payload = request._request.read(MAX_CHUNK + 1)
-        if not payload:
-            return Response({"detail": _("Empty chunk.")}, status=400)
-        if len(payload) > MAX_CHUNK:
-            return Response({"detail": _("Chunk too large.")}, status=413)
-        if session.received_bytes + len(payload) > session.total_size:
-            return Response({"detail": _("The chunk goes past the declared file size.")}, status=400)
-
-        with session.part_path.open("ab") as handle:
-            handle.write(payload)
-
-        session.next_index = index + 1
-        session.received_bytes += len(payload)
-        session.save(update_fields=["next_index", "received_bytes", "updated_at"])
+        try:
+            services.write_part(session, index, request._request, declared)
+        except UploadRefused as error:
+            return _refused(error)
 
         return Response(UploadSessionSerializer(session).data)
 
@@ -140,17 +121,10 @@ class CompleteUploadView(APIView):
 
     def post(self, request, session_id):
         session = _session_for(request, session_id)
-        if session.completed:
-            return Response({"detail": _("This upload was already completed.")}, status=400)
-
-        part = session.part_path
-        on_disk = part.stat().st_size if part.exists() else 0
-        if on_disk != session.total_size:
-            return Response(
-                {"detail": _("The upload is incomplete."), "received_bytes": on_disk,
-                 "total_size": session.total_size},
-                status=400,
-            )
+        try:
+            services.ensure_complete(session)
+        except UploadRefused as error:
+            return _refused(error)
 
         title = (request.data.get("title") or "").strip() or session.filename.rsplit(".", 1)[0]
         visibility = request.data.get("visibility", Media.Visibility.PUBLIC)
@@ -175,19 +149,14 @@ class CompleteUploadView(APIView):
                 visibility=visibility,
                 category=category,
             )
-            with part.open("rb") as handle:
-                media.file.save(session.filename, File(handle), save=True)
+            services.attach(session, media)
+            # Queued once the completion commits. A queue that refuses the job marks the
+            # item failed at once. A queue that accepts it and then loses the message
+            # leaves the item pending: uploader.requeue_stuck_media queues it once more
+            # after STUCK_AFTER, and fails it if it still does not start (uploader/tasks.py).
+            transaction.on_commit(lambda: services.queue_processing(media.pk))
 
-            session.completed = True
-            session.media_uid = media.uid
-            session.save(update_fields=["completed", "media_uid", "updated_at"])
-
-        # The bytes now live with the media item; the part file is a duplicate.
-        session.discard_part()
-
-        from apps.media.tasks import process_media
-
-        process_media.delay(str(media.pk))
+        services.discard(session)
         media.refresh_from_db(fields=["state"])
 
         return Response(
@@ -197,7 +166,11 @@ class CompleteUploadView(APIView):
 
 
 def _session_for(request, session_id) -> UploadSession:
-    session = UploadSession.objects.filter(pk=session_id, owner=request.user).first()
+    # Sessions the school's server opened (apps.integrations) are finished by
+    # that server, under its external id, and never from the browser.
+    session = UploadSession.objects.filter(
+        pk=session_id, owner=request.user, api_upload__isnull=True,
+    ).first()
     if session is None:
         raise Http404("upload session not found")
     return session

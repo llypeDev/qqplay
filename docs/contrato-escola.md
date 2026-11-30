@@ -1,0 +1,185 @@
+# Contrato de integração: Escola ↔ plataforma de vídeo (versão 1)
+
+Este documento é a única ligação entre a **Escola** (plataforma de aprendizagem) e a **plataforma de vídeo** (QQplay). Cada projeto implementa só o seu lado. Mudança que quebre o que está aqui exige `contrato: 2`; acréscimo opcional não exige.
+
+## 1. Princípios
+
+1. **A Escola é a fonte da verdade.** Ela cria, altera e apaga trilhas, cursos, lições, mídias e treinamentos. A plataforma de vídeo espelha e organiza.
+2. **Só a Escola chama a plataforma.** A plataforma nunca chama a Escola (a Escola fica na rede da empresa; a plataforma, na internet). Tudo o que a Escola precisa saber volta na resposta das chamadas dela.
+3. **Instantâneo, mas resistente a falhas.** A Escola avisa assim que algo muda, por uma fila própria com novas tentativas. Se a plataforma estiver fora do ar, nada se perde e o T&D não fica travado.
+4. **Estado completo, não diferença.** Cada aviso traz o estado inteiro da entidade naquele momento. Avisos repetidos ou fora de ordem não estragam nada.
+5. **A regra de organização é da plataforma.** A Escola não sabe se um curso vira playlist, pasta ou outra coisa. Ela só descreve o que existe.
+6. **Privado por padrão.** Tudo o que a Escola cria na plataforma é privado e só abre para pessoas que a Escola autentica.
+
+## 2. Configuração (feita à mão, uma vez)
+
+Na plataforma, o dono cria uma **integração** para a Escola e recebe:
+- **endereço** da plataforma (`https://…`);
+- **chave** (pública, identifica a integração);
+- **segredo** (assina as chamadas; só no servidor da Escola).
+
+O endereço do site da Escola entra na lista de sites da integração (para o player embutido abrir).
+
+Na Escola, o T&D abre **Configurações › Integração de vídeo**, cola endereço, chave e segredo, clica em **Testar conexão** e **Liga**. O segredo nunca volta para o navegador (a tela só mostra se está preenchido). Desligar para os avisos novos; o que já está na fila espera até religar.
+
+## 3. Autenticação das chamadas da Escola
+
+Toda chamada leva `Authorization: Bearer <JWT>`:
+- algoritmo HS256, assinado com o segredo; cabeçalho `kid` = chave;
+- claims: `scope: "api"`, `iat`, `exp` (no máximo 5 minutos à frente).
+
+A plataforma recusa com 401 token vencido, de outra integração ou de integração desligada.
+
+**Testar conexão:** `GET /api/integrations/v1/` → `200 {"name", "key", "sites": [...], "contract": [1]}`.
+
+## 4. Avisos de conteúdo
+
+`POST /api/integrations/v1/school/events/`
+
+```json
+{
+  "contract": 1,
+  "event_id": "9b2c…-uuid",
+  "occurred_at": "2026-11-29T14:03:11.120Z",
+  "type": "course.upserted",
+  "revision": 17,
+  "data": { … }
+}
+```
+
+- `event_id`: único por aviso. A plataforma ignora um `event_id` já aplicado e responde como da primeira vez.
+- `revision`: número crescente por entidade, mantido pela Escola. A plataforma ignora um aviso com `revision` menor ou igual ao último que aplicou para aquela entidade (responde `200 {"applied": false, "reason": "stale"}`).
+- Corpo de no máximo 1 MB. Textos sem caractere nulo.
+
+### Tipos
+
+| `type` | `data` |
+|---|---|
+| `path.upserted` | trilha completa (abaixo) |
+| `path.deleted` | `{ "id" }` |
+| `course.upserted` | uma versão de curso completa (abaixo) |
+| `media.deleted` | `{ "id" }` (mídia da Escola apagada) |
+| `event.upserted` | treinamento completo (abaixo) |
+| `event.cancelled` | `{ "id" }` |
+
+Curso não tem `course.deleted`: na Escola, curso não se apaga, só arquiva (vem como `status: "archived"`).
+Lição não tem aviso próprio: qualquer mudança de lição (criar, editar, mover, apagar) gera `course.upserted` do curso dela.
+
+### `data` de trilha
+
+```json
+{
+  "id": "t_vend",
+  "title": "Vendedor de alta performance",
+  "description": "…",
+  "type": "funcao",
+  "status": "published",
+  "stages": [
+    { "id": "e1", "name": "Primeiros passos", "course_ids": ["a-ponte", "crediario"] }
+  ]
+}
+```
+`course_ids` são **famílias** de curso (o curso sem a versão). Etapa é o que a Escola chama de módulo da trilha.
+
+### `data` de versão de curso
+
+```json
+{
+  "id": "a-ponte-v2",
+  "family_id": "a-ponte",
+  "version": 2,
+  "title": "Alinhamento A PONTE",
+  "description": "…",
+  "area": "Vendas",
+  "status": "published",
+  "lessons": [
+    { "id": "l1", "title": "As etapas do A PONTE", "kind": "video", "position": 1, "media_id": "m-1f3…" },
+    { "id": "l2", "title": "Leitura", "kind": "pdf", "position": 2, "media_id": "m-9aa…" },
+    { "id": "l3", "title": "Prova", "kind": "quiz", "position": 3, "media_id": null }
+  ]
+}
+```
+`status`: `draft`, `review`, `approved`, `published` ou `archived`. `kind`: `video`, `audio`, `pdf`, `text` ou `quiz`. Gabarito, perguntas e respostas **nunca** vão para a plataforma. `media_id` é o id da mídia **na Escola**; a plataforma a reconhece pelo envio da seção 5.
+
+### `data` de treinamento
+
+```json
+{
+  "id": "ev-3f9a",
+  "title": "A Ponte – turma de outubro",
+  "description": "…",
+  "modality": "online",
+  "starts_at": "2026-12-03T09:00:00-03:00",
+  "ends_at": "2026-12-03T12:00:00-03:00",
+  "status": "agendado"
+}
+```
+`modality` é `online` ou `presencial`; `status` é `agendado`, `realizado` ou `cancelado` (a plataforma compara sem diferenciar maiúsculas). `status: "cancelado"` tem o mesmo efeito de `event.cancelled`.
+
+A Escola envia `event.upserted` de treinamento que é `online` e também de treinamento que **deixou** de ser online (mudou para `presencial`). A plataforma trata `modality: "presencial"` como cancelamento da live: apaga se nunca foi ao ar, encerra se já foi. Treinamento que sempre foi presencial não é enviado. Nomes de participantes **não** vão. A turma da live é `ev-<id do treinamento>` exatamente como escrito (com o id `ev-3f9a`, a turma é `ev-ev-3f9a`); os dois lados usam essa mesma regra, comparando sem diferenciar maiúsculas, e o id cabe em 57 caracteres.
+
+### Resposta
+
+`200` (aplicado ou ignorado por ser repetido/antigo) com o que a Escola precisa guardar:
+
+```json
+{
+  "applied": true,
+  "refs": {
+    "live": { "id": "liv3k9…", "embed_url": "https://…/embed/live/liv3k9…/?school=<chave>" }
+  }
+}
+```
+`refs` só traz o que existir para aquele tipo (hoje: `live` em `event.upserted`). Erros: `400 {"code","message","field"}` (aviso malformado; `field` sempre presente, `"body"` quando o problema é o corpo inteiro) e `413` (grande demais) — nos dois a Escola NÃO tenta de novo e mostra na tela de pendências, `401`, `409 contract_unsupported`, `5xx` ou falha de rede (a Escola tenta de novo).
+
+## 5. Envio de arquivos (vídeo, áudio, PDF de lição)
+
+Quando o T&D sobe um arquivo numa lição de vídeo, áudio ou PDF, a Escola guarda a própria cópia (como hoje) e coloca na fila o envio para a plataforma, com `external_id = "media:<id da mídia na Escola>"`. Capas, banners e imagens não vão.
+
+Envio em partes (API de conteúdo da plataforma):
+1. `POST /api/integrations/v1/media/uploads/` `{external_id, kind: "video"|"audio"|"document", title, description, filename, total_size, chunk_size}` → `201 {upload_id, chunk_size, next_index}`; `409 {"code":"exists","media":{…}}` se já foi enviada (a Escola só guarda o `media.id`).
+2. `PUT /api/integrations/v1/media/uploads/<upload_id>/chunk/?index=N` (bytes) → `{next_index}`. Todas as partes do mesmo tamanho, menos a última.
+3. `POST /api/integrations/v1/media/uploads/<upload_id>/complete/` → `201 {"media": {"id", "state", "embed_url", …}}`.
+4. Retomada: `GET /api/integrations/v1/media/uploads/<upload_id>/` → `{next_index}`.
+
+Estado da conversão: `GET /api/integrations/v1/media/by-ref/media:<id>/` → `{"media": {"id", "state": "pending|processing|ready|failed", "failure_reason", "duration", "embed_url"}}`. A Escola consulta até `ready` ou `failed`.
+
+Apagar: quando a mídia some da Escola, vai `media.deleted` (seção 4); a plataforma apaga a mídia dela.
+
+## 6. Player embutido na Escola
+
+Enquanto a mídia da lição não está `ready` na plataforma (ou com a integração desligada), a Escola toca a **própria cópia**, como hoje. Quando está `ready`, a lição de vídeo ou áudio passa a tocar pelo **embed** da plataforma (`embed_url`), num `<iframe>` com `title`, `allow="autoplay; fullscreen; picture-in-picture"`. PDF continua sendo exibido pela Escola.
+
+Identidade do aluno no player: a Escola gera, no servidor, um token de pessoa e o entrega ao quadro por `postMessage` (nunca na URL):
+- HS256 com o segredo, `kid` = chave; claims `sub` (um **pseudônimo estável** da pessoa, gerado pela Escola como HMAC do id interno com um sal guardado na configuração da integração; nunca o id cru, CPF, chapa ou e-mail, porque em contas vindas do RM o id é a própria chapa), `name`, `exp` ≤ 10 min, `groups` (para live: `["ev-<id do treinamento>"]`; para aula: `[]`), `moderator: true` só para o facilitador do treinamento e o T&D.
+- Mensagens do quadro (origem = endereço da plataforma; a Escola confere `event.origin` e `event.source`): `qqplay:ready`, `qqplay:token-needed`, `qqplay:progress`, `qqplay:completed`, `qqplay:error`. Elas só atualizam a tela. Outras mensagens que o quadro envie (`qqplay:loaded`, `qqplay:signed-in`, `qqplay:status`) não mudam nada na Escola e são ignoradas.
+- Mensagem da Escola para o quadro: `{"type": "qqplay:token", "token": "<JWT>"}`, enviada com `postMessage` tendo como alvo exatamente a origem da plataforma, ao receber `qqplay:ready` e a cada `qqplay:token-needed`.
+
+## 7. Conclusão da aula e presença
+
+A Escola **não** confia no navegador para dar XP, moedas ou certificado. Para concluir uma aula de vídeo ou áudio tocada pela plataforma, o servidor da Escola consulta:
+
+`GET /api/integrations/v1/videos/<id da mídia na plataforma>/progress/?student=<sub>` → `{"progress": [{"student", "seconds", "duration", "percent", "position", "completed", "completed_at"}]}`
+
+e conclui quando `completed` é verdadeiro e `seconds ≥ 90%` da duração. O `student` é o mesmo pseudônimo do `sub`. O sal do pseudônimo não muda ao trocar o segredo; se ele se perder, a plataforma passa a ver pessoas novas e o progresso anterior fica órfão.
+
+Casos de falha definitiva da Escola, sem nova tentativa: arquivo ausente no disco, conversão `failed` na plataforma e mídia que não fica pronta depois de 96 consultas. `404` em `media.deleted` conta como sucesso (já não existe).
+
+Presença de treinamento online: `GET /api/integrations/v1/lives/<id da live>/attendance/` → `{"attendance": [{"student", "minutes", …}]}`. A Escola pré-marca presente quem passou de 75% da carga horária; o facilitador ajusta e fecha.
+
+## 8. O que cada lado garante
+
+**Escola**
+- Fila persistida no banco: cada mudança vira um aviso; novas tentativas em 30 s, 2 min, 10 min, 30 min, 2 h, depois a cada 6 h; erro `400` não se repete.
+- Tela **Integração de vídeo** com: conexão, ligar/desligar, pendentes, falhas (com o motivo) e **Reenviar**; botão **Sincronizar tudo** que coloca na fila o estado atual de tudo.
+- Nenhum dado de pessoa nos avisos. Segredo nunca no navegador nem em log.
+
+**Plataforma**
+- Idempotência por `event_id` e por `revision` de entidade; por `external_id` nos arquivos.
+- Tudo o que vier da Escola é privado e só abre para pessoas DESSA integração (e, nas lives, só para a turma do treinamento). Outra integração, mesmo do mesmo dono, não lê, não lista, não altera e não exibe esse conteúdo, e o estúdio da plataforma não permite torná-lo público.
+- Organização livre (hoje: cada versão publicada de curso e cada trilha viram playlists; cada treinamento online vira uma live), sem exigir mudança na Escola.
+- Resposta em até 10 s (processamento pesado, como conversão de vídeo, fica para depois).
+
+## 9. Fora deste contrato
+
+Pessoas, cargos, notas, provas, moedas, Arena, comunicados e qualquer dado do RM. Planos do Consultor (trilhas pessoais). A plataforma nunca escreve na Escola.

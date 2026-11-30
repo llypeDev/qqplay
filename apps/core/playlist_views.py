@@ -172,7 +172,11 @@ def _mutate(request, playlist: Playlist):
             playlist.title = title[:255]
         playlist.description = (request.POST.get("description") or "")[:2000]
         visibility = request.POST.get("visibility")
-        if visibility in Media.Visibility.values:
+        if playlist.content_refs.exists():
+            # A playlist the school made is managed by the school: it stays private.
+            playlist.visibility = Media.Visibility.PRIVATE
+            messages.info(request, _("This playlist is managed by the school: it stays private."))
+        elif visibility in Media.Visibility.values:
             playlist.visibility = visibility
         playlist.save(update_fields=["title", "description", "visibility"])
         messages.success(request, _("Playlist details saved."))

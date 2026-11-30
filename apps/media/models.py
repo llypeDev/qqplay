@@ -129,6 +129,8 @@ class Media(models.Model):
 
     views_count = models.PositiveIntegerField(default=0, verbose_name=_("views"))
     failure_reason = models.TextField(blank=True, verbose_name=_("failure reason"))
+    #: When the sweep queued a pending item once more (uploader/tasks.py). Set once.
+    redispatched_at = models.DateTimeField(null=True, blank=True, verbose_name=_("queued again at"))
 
     created_at = models.DateTimeField(default=timezone.now, verbose_name=_("created at"))
     updated_at = models.DateTimeField(auto_now=True, verbose_name=_("updated at"))

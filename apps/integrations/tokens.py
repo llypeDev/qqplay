@@ -6,7 +6,8 @@ integration's page in the studio). Header and claims:
 
     {"alg": "HS256", "typ": "JWT", "kid": "<integration key>"}
     {
-      "sub": "123",                         # the person's id on the site (required)
+      "sub": "123",                         # a stable pseudonym of the person, never their raw id
+                                            # (the school's HMAC, docs/contrato-escola.md); required
       "name": "Ana Lima",                   # shown in the chat (required)
       "email": "ana@escola.com.br",         # optional, for the admins' reference
       "picture": "https://.../ana.jpg",     # optional, https only
