@@ -1,0 +1,75 @@
+"""What the school's player offers: the speed menu and the stats for nerds are
+the school's to decide (contract, section 6). The claim ``player`` of a
+person's token says it; the session keeps it, and the frame gets it from the
+server, never from the address of the page."""
+from django.urls import reverse
+
+from . import sessions, tokens
+from .test_progress import ProgressTestCase
+from .tests import IntegrationTestCase
+
+FULL = {"speed": True, "stats": True}
+
+
+class ClaimTests(IntegrationTestCase):
+    def test_the_claim_is_read_and_an_absent_one_means_everything(self):
+        self.assertEqual(tokens.verify(self.token()).player, FULL)
+        self.assertEqual(tokens.verify(self.token(player=None)).player, FULL)
+        self.assertEqual(tokens.verify(self.token(player={"speed": False})).player, {"speed": False, "stats": True})
+        self.assertEqual(tokens.verify(self.token(player={"speed": False, "stats": False})).player,
+                         {"speed": False, "stats": False})
+
+    def test_a_claim_that_is_not_what_the_contract_says_is_refused(self):
+        # An unknown key is refused too: "speeds" must not quietly leave the speed menu on.
+        for claim in ({"speed": "no"}, {"speed": 0}, {"speed": None}, {"stats": 1}, {"speeds": False},
+                      [], "off", True):
+            with self.subTest(claim=claim):
+                with self.assertRaises(tokens.TokenError) as caught:
+                    tokens.verify(self.token(player=claim))
+                self.assertIn("player", str(caught.exception))
+
+    def test_a_bad_claim_is_a_401_at_sign_in(self):
+        response = self.sign_in(player={"speed": "no"})
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["code"], "token")
+
+
+class SessionOptionsTests(ProgressTestCase):
+    def test_the_session_keeps_the_options_and_the_frame_is_told_them(self):
+        response = self.sign_in(player={"speed": False, "stats": False})
+        self.assertEqual(response.status_code, 200, response.content)
+        body = response.json()
+        self.assertEqual(body["player"], {"speed": False, "stats": False})
+        _identity, _context, player = sessions.load_session(body["session"])
+        self.assertEqual(player, {"speed": False, "stats": False})
+
+    def test_a_session_without_the_claim_keeps_everything(self):
+        body = self.sign_in(sub="7").json()
+        self.assertEqual(body["player"], FULL)
+        _identity, _context, player = sessions.load_session(body["session"])
+        self.assertEqual(player, FULL)
+
+    def test_a_session_from_before_the_options_keeps_everything(self):
+        session, ana = self.person()
+        old = sessions.issue(ana)  # made as the sessions were before the options: no "p" in it
+        self.assertEqual(sessions.load_session(old)[2], FULL)
+        self.assertEqual(sessions.load_with_context(old)[0], ana)
+
+    def test_the_video_info_gives_the_frame_the_options_of_its_session(self):
+        session, _ana = self.person(player={"speed": False})
+        url = reverse("integrations:media_info", args=[self.media.uid])
+        info = self.client.get(url, headers={"Authorization": f"Bearer {session}"}).json()
+        self.assertEqual(info["player"], {"speed": False, "stats": True})
+        # The page's address cannot choose them: a query asking for everything changes nothing.
+        asked = self.client.get(url + "?speed=1&stats=1", headers={"Authorization": f"Bearer {session}"}).json()
+        self.assertEqual(asked["player"], {"speed": False, "stats": True})
+
+
+class LiveOptionsTests(IntegrationTestCase):
+    def test_the_live_state_gives_the_player_options_of_the_session(self):
+        session = self.sign_in(player={"speed": False}).json()["session"]
+        url = reverse("integrations:live_state", args=[self.live.uid])
+        state = self.client.get(url, headers={"Authorization": f"Bearer {session}"}).json()
+        self.assertEqual(state["player"], {"speed": False, "stats": True})
+        # Outside a school's session there is nothing to switch off.
+        self.assertEqual(self.client.get(url).json()["player"], FULL)

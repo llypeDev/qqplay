@@ -128,11 +128,12 @@ def session(request):
 
     return _signed_in(
         integration, identities.sync(person), said, secret_version=person.secret_version, context=person.context,
+        player=person.player,
     )
 
 
 def _signed_in(integration, identity, said="", *, secret_version="", method="token", lifetime=sessions.LIFETIME,
-               context=""):
+               context="", player=None):
     """The answer every way of signing in ends with: the session, how long it
     lasts and who the person is, for the frame to show."""
     if identity.is_blocked or not identity.user.is_active:
@@ -141,8 +142,10 @@ def _signed_in(integration, identity, said="", *, secret_version="", method="tok
     Integration.objects.filter(pk=integration.pk).update(last_used_at=timezone.now())
     return JsonResponse(
         {
-            "session": sessions.issue(identity, secret_version, method, lifetime, context),
+            "session": sessions.issue(identity, secret_version, method, lifetime, context, player),
             "expires_in": lifetime,
+            # What the frame's player offers: the school's choice, or everything.
+            "player": {**sessions.FULL_PLAYER, **(player or {})},
             "user": {
                 "id": identities.person_key(identity),
                 "name": identity.user.get_short_name(),

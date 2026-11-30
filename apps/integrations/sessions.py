@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import wraps
 
 from django.contrib.auth.models import AnonymousUser
@@ -28,6 +28,7 @@ from django.views.decorators.csrf import csrf_exempt
 from apps.core.embedding import language_from
 
 from .models import ExternalIdentity, Integration
+from .tokens import FULL_PLAYER, PLAYER_OPTIONS
 
 SALT = "qqplay.integrations.session"
 #: A class is a few hours long; the site's script asks for a new token after.
@@ -46,6 +47,8 @@ class EmbedContext:
     identity: ExternalIdentity | None
     #: The lesson the session was issued in ("" for none): see tokens.py, ``ctx``.
     context: str = ""
+    #: What the player offers (tokens.py, ``player``): kept with the session.
+    player: dict = field(default_factory=lambda: dict(FULL_PLAYER))
 
     def grants_live(self, live) -> bool:
         """The live is the integration owner's, and for the person's classes."""
@@ -68,14 +71,15 @@ class EmbedContext:
 
 
 def issue(identity: ExternalIdentity, secret_version: str = "", method: str = "token", lifetime: int = LIFETIME,
-          context: str = "") -> str:
+          context: str = "", player: dict | None = None) -> str:
     """A session for the person. It remembers which secret signed the token
     it came from, so it ends when that secret stops being accepted, and when
     it was made, so blocking the person or turning the integration off ends
     it for good. One made without a token (``method`` "email" or "declared")
     has nothing to do with the secret and outlives its replacement. ``context``
     is the lesson the person is in, if the token named one: the session keeps
-    it, so every request it makes is about that lesson's record."""
+    it, so every request it makes is about that lesson's record. ``player`` is
+    what the school let the player offer; kept only when it is not everything."""
     integration = identity.integration
     data = {
         "u": str(identity.user_id),
@@ -87,42 +91,63 @@ def issue(identity: ExternalIdentity, secret_version: str = "", method: str = "t
     }
     if context:
         data["c"] = context
+    if player is not None and any(not player.get(name, True) for name in PLAYER_OPTIONS):
+        data["p"] = {name: bool(player.get(name, True)) for name in PLAYER_OPTIONS}
     return signing.dumps(data, salt=SALT)
 
 
-def load_with_context(token: str) -> tuple[ExternalIdentity | None, str]:
-    """The person a session belongs to and the lesson it was issued in ("" for
-    none), or (None, "") when it is no longer a session."""
+def _session(token: str) -> tuple[ExternalIdentity | None, dict]:
+    """The person a session belongs to and what it says, or (None, {}) when it
+    is no longer a session."""
     try:
         data = signing.loads(token, salt=SALT, max_age=EMAIL_LIFETIME)
     except signing.BadSignature:
-        return None, ""
+        return None, {}
     identity = (
         ExternalIdentity.objects.select_related("user", "integration")
         .filter(user_id=data.get("u"), integration_id=data.get("i"))
         .first()
     )
     if identity is None or identity.is_blocked or not identity.user.is_active:
-        return None, ""
+        return None, {}
     integration = identity.integration
     versions = {Integration.version_of(secret) for secret in integration.secrets_in_force()}
     by_token = (data.get("m") or "token") == "token"
     if not integration.is_active or (by_token and data.get("v") not in versions):
-        return None, ""
+        return None, {}
     made = data.get("t") or 0
     # Sessions from before they carried their own length last the usual one;
     # with no date of their own, the signature's is all there is.
     if made and time.time() > made + (data.get("l") or LIFETIME):
-        return None, ""
+        return None, {}
     if not made and (data.get("l") or LIFETIME) <= LIFETIME:
         try:
             signing.loads(token, salt=SALT, max_age=LIFETIME)
         except signing.BadSignature:
-            return None, ""
+            return None, {}
     for since in (integration.sessions_since, identity.sessions_since):
         if since is not None and made < since.timestamp():
-            return None, ""
-    return identity, str(data.get("c") or "")
+            return None, {}
+    return identity, data
+
+
+def load_session(token: str) -> tuple[ExternalIdentity | None, str, dict]:
+    """The person a session belongs to, the lesson it was issued in ("" for
+    none) and what the player offers (everything, for a session from before
+    the options). (None, "", everything) when it is no longer a session."""
+    identity, data = _session(token)
+    if identity is None:
+        return None, "", dict(FULL_PLAYER)
+    stored = data.get("p")
+    player = dict(FULL_PLAYER)
+    if isinstance(stored, dict):
+        player.update({name: stored[name] for name in PLAYER_OPTIONS if isinstance(stored.get(name), bool)})
+    return identity, str(data.get("c") or ""), player
+
+
+def load_with_context(token: str) -> tuple[ExternalIdentity | None, str]:
+    identity, context, _player = load_session(token)
+    return identity, context
 
 
 def load(token: str) -> ExternalIdentity | None:
@@ -189,10 +214,10 @@ def embed_api(view):
     @wraps(view)
     def wrapper(request, *args, **kwargs):
         token = _bearer(request)
-        identity, context = load_with_context(token) if token else (None, "")
+        identity, context, player = load_session(token) if token else (None, "", dict(FULL_PLAYER))
         if identity is not None:
             request.user = identity.user
-            request.embed = EmbedContext(identity.integration, identity, context)
+            request.embed = EmbedContext(identity.integration, identity, context, player)
         else:
             request.user = AnonymousUser()
             request.embed = None
