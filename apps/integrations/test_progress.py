@@ -4,8 +4,10 @@ page and forgetting someone."""
 import hashlib
 import hmac
 import json
+import os
 import shutil
 import subprocess
+import threading
 import time
 import unittest
 from datetime import timedelta
@@ -14,6 +16,7 @@ from unittest import mock
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db import connection
 from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -1443,3 +1446,164 @@ class AdminTests(ProgressTestCase):
         self.assertIn("context", page.context["cl"].list_display)
         found = self.client.get(reverse("admin:integrations_videoprogress_changelist"), {"context__exact": lesson})
         self.assertEqual([row.context for row in found.context["cl"].result_list], [lesson])
+
+
+def events_of(call):
+    """What a call does, in order: "lock person" when the person is held
+    (progress.lock_person), "delete records" when their progress records are
+    deleted. SQLite sends no FOR UPDATE, so the hold is seen as the call."""
+    events = []
+    real_lock = getattr(progress, "lock_person", lambda identity: True)  # absent before the fix: no event then
+
+    def lock(identity):
+        events.append("lock person")
+        return real_lock(identity)
+
+    def record(execute, sql, params, many, context):
+        if sql.lstrip().upper().startswith("DELETE") and '"integrations_videoprogress"' in sql:
+            events.append("delete records")
+        return execute(sql, params, many, context)
+
+    with mock.patch.object(progress, "lock_person", side_effect=lock, create=True), \
+            connection.execute_wrapper(record):
+        call()
+    return events
+
+
+def held_before_records(events) -> bool:
+    """The person is held before their records go, and they do go."""
+    if "delete records" not in events or "lock person" not in events:
+        return False
+    return events.index("lock person") < events.index("delete records")
+
+
+class LockOrderTests(ProgressTestCase):
+    """Whatever changes a person's records takes the person first: a notice
+    and the forgetting of the person must not wait for each other (PostgreSQL
+    deadlock, found by review). The order is checked here, as sent."""
+
+    def setUp(self):
+        super().setUp()
+        self.session, self.ana = self.person()
+        self.watch(self.ana, 20)
+
+    def test_erasing_holds_the_person_before_their_records(self):
+        events = events_of(lambda: progress.erase(self.ana))
+        self.assertTrue(held_before_records(events), events)
+        self.assertFalse(VideoProgress.objects.filter(identity=self.ana).exists())
+
+    def test_deleting_the_person_holds_them_before_their_records(self):
+        events = events_of(self.ana.delete)
+        self.assertTrue(held_before_records(events), events)
+        self.assertFalse(VideoProgress.objects.exists())
+
+    def test_deleting_the_integration_holds_each_person_before_their_records(self):
+        events = events_of(self.integration.delete)
+        self.assertTrue(held_before_records(events), events)
+        self.assertFalse(VideoProgress.objects.exists())
+
+
+requires_postgres = unittest.skipUnless(
+    os.environ.get("POSTGRES_HOST"),
+    "needs PostgreSQL: set POSTGRES_HOST, POSTGRES_PORT and POSTGRES_USER (the settings read them)",
+)
+
+
+@requires_postgres
+class PostgresConcurrencyTests(TransactionTestCase):
+    """Threads with connections of their own, on committed data: only PostgreSQL
+    has the row locks these depend on, so they run with POSTGRES_HOST set."""
+
+    def setUp(self):
+        cache.clear()
+        self.owner = make_user("prof@example.com")
+        self.integration = Integration.objects.create(owner=self.owner, name="Escola Virtual", origins=SITE)
+        self.media = Media.objects.create(
+            owner=self.owner, title="Aula gravada", state=Media.State.READY, visibility=Media.Visibility.PRIVATE,
+            file="media/x/aula.mp4", duration_seconds=100.0,
+        )
+        self.start = timezone.now() + timedelta(minutes=5)
+        now = int(time.time())
+        token = tokens.sign({"sub": "42", "name": "Ana Lima", "iat": now, "exp": now + 600}, self.integration)
+        self.ana = identities.sync(tokens.verify(token))
+
+    def at(self, seconds):
+        return self.start + timedelta(seconds=seconds)
+
+    def test_erase_and_a_notice_at_once(self):
+        progress.report(self.ana, self.media, 0, 10, 10, now=self.at(10), context=LessonTests.LESSON_A)
+        results = {}
+        real_erase = progress.erase
+
+        def slow_erase(identity):
+            count = real_erase(identity)  # the records go; the person is held until the transaction ends
+            time.sleep(1.5)
+            return count
+
+        def forget():
+            try:
+                with mock.patch.object(progress, "erase", slow_erase):
+                    identities.erase(ExternalIdentity.objects.get(pk=self.ana.pk))
+                results["erase"] = "ok"
+            except Exception as error:  # noqa: BLE001 - reported below
+                results["erase"] = repr(error)
+            finally:
+                connection.close()
+
+        def notice():
+            try:
+                time.sleep(0.5)  # after the forgetting has begun, before it is done
+                progress.report(ExternalIdentity.objects.get(pk=self.ana.pk), self.media, 10, 20, 20,
+                                now=self.at(40), context=LessonTests.LESSON_A)
+                results["notice"] = "ok"
+            except progress.ProgressError as error:
+                results["notice"] = error.code  # the person is gone by then: sent again, not counted
+            except Exception as error:  # noqa: BLE001 - a deadlock would show here
+                results["notice"] = repr(error)
+            finally:
+                connection.close()
+
+        threads = [threading.Thread(target=forget), threading.Thread(target=notice)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+        self.assertEqual(results.get("erase"), "ok", results)
+        self.assertEqual(results.get("notice"), "retry", results)
+        self.assertFalse(VideoProgress.objects.exists())
+
+    def test_two_threads_in_two_lessons_pay_the_clock_once(self):
+        progress.report(self.ana, self.media, 0, 0, 0, now=self.at(0), context=LessonTests.LESSON_A)
+        barrier = threading.Barrier(2)
+        credited = []
+
+        def slow_clock(execute, sql, params, many, context):
+            result = execute(sql, params, many, context)
+            if "MAX(" in sql.upper() and "paced_until" in sql:
+                time.sleep(0.7)  # the other thread reads the clock before this one writes it
+            return result
+
+        def notice(lesson):
+            try:
+                person = ExternalIdentity.objects.get(pk=self.ana.pk)
+                barrier.wait()
+                with connection.execute_wrapper(slow_clock):
+                    outcome = progress.report(person, self.media, 0, 30, 30, now=self.at(100), context=lesson)
+                credited.append(outcome.credited)
+            except Exception as error:  # noqa: BLE001
+                credited.append(repr(error))
+            finally:
+                connection.close()
+
+        threads = [threading.Thread(target=notice, args=(lesson,))
+                   for lesson in (LessonTests.LESSON_A, LessonTests.LESSON_B)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+        total = sum(VideoProgress.objects.filter(identity=self.ana, media=self.media).values_list("seconds", flat=True))
+        self.assertFalse(any(isinstance(value, str) for value in credited), credited)  # errors come as text
+        # One clock for the person: 30 s at most for the first, and the second is
+        # paid what the clock allows after it: 1.5 s of slack. Read in parallel,
+        # both would be paid 30 s (60 in all).
+        self.assertLessEqual(total, 30 + progress.SLACK + 0.01, f"credited {total}, {credited}")

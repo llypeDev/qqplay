@@ -181,9 +181,19 @@ def _person_deleted(sender, instance, **kwargs):
     forget_person(instance)
 
 
+def _person_going(sender, instance, **kwargs):
+    """Before a person's row goes, however it is asked for (one delete, a
+    queryset, the cascade of an integration), the row is held: Django deletes
+    their records of progress before the row itself, and the records must
+    wait for the person as they do in a notice (progress.lock_person)."""
+    from . import progress
+
+    progress.lock_person(instance)
+
+
 def connect() -> None:
     """Listen to the lives (apps.live.signals); called when the app is ready."""
-    from django.db.models.signals import post_delete
+    from django.db.models.signals import post_delete, pre_delete
 
     from apps.live import signals
 
@@ -192,6 +202,7 @@ def connect() -> None:
     # However a person goes (forgotten on the integration's page, deleted in
     # the Admin, or their account deleted and they with it), the news kept
     # about them goes too.
+    pre_delete.connect(_person_going, sender=ExternalIdentity, dispatch_uid="integrations.person_locked")
     post_delete.connect(_person_deleted, sender=ExternalIdentity, dispatch_uid="integrations.person_deleted")
     signals.live_started.connect(_started, dispatch_uid="integrations.live_started")
     signals.live_ended.connect(_ended, dispatch_uid="integrations.live_ended")

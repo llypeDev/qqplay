@@ -143,6 +143,16 @@ def _clip(ranges, duration: float) -> list[list[float]]:
     return [[a, min(b, duration)] for a, b in ranges if a < duration]
 
 
+def lock_person(identity: ExternalIdentity) -> bool:
+    """Holds the person's row until the transaction ends, and says whether they
+    still exist. The one order for locks, on PostgreSQL: whatever changes a
+    person's records takes the person first and the records after, so a notice
+    and the forgetting of the person cannot each wait for the other. The
+    deletion of a person does the same (webhooks.connect, a pre_delete hook),
+    whichever way it is asked for. Needs a transaction around it."""
+    return ExternalIdentity.objects.select_for_update().filter(pk=identity.pk).first() is not None
+
+
 def _locked(identity: ExternalIdentity, media: Media, context: str = "") -> tuple[VideoProgress, bool]:
     """The person's record for the video in this lesson, held until the
     transaction ends, so two notices at once are taken one after the other.
@@ -151,7 +161,7 @@ def _locked(identity: ExternalIdentity, media: Media, context: str = "") -> tupl
     at a time. Made empty the first time, and then ``fresh`` is True: its clock
     is given it by the caller, once the record is held (see report). Nothing
     about the time is read here."""
-    if ExternalIdentity.objects.select_for_update().filter(pk=identity.pk).first() is None:
+    if not lock_person(identity):
         raise ProgressError("The record is gone: send the notice again.", "retry")
 
     def held():
@@ -303,8 +313,11 @@ def readable_by(user, media: Media) -> bool:
 
 def erase(identity: ExternalIdentity) -> int:
     """Forget what a person watched (identities.erase), and the news of it
-    kept for sending again: each names them and says what they watched."""
+    kept for sending again: each names them and says what they watched. The
+    person is held first (lock_person), as every writer does."""
     from . import webhooks  # it imports the models this module shares
 
-    webhooks.forget_person(identity)
-    return VideoProgress.objects.filter(identity=identity).delete()[0]
+    with transaction.atomic():
+        lock_person(identity)
+        webhooks.forget_person(identity)
+        return VideoProgress.objects.filter(identity=identity).delete()[0]
