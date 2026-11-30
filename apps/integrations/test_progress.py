@@ -20,6 +20,7 @@ from django.utils import timezone
 
 from apps.live.models import Live
 from apps.media.models import Media
+from apps.users.models import User
 
 from . import identities, net, progress, tokens
 from .models import ExternalIdentity, Integration, VideoProgress, WebhookDelivery
@@ -493,15 +494,30 @@ class ServerApiTests(ProgressTestCase):
         data = response.json()
         self.assertEqual((data["video"], data["duration"], data["complete_at"], data["total"], data["page"]),
                          (self.media.uid, 100, 90, 2, 1))
+        self.assertEqual(data["ctx"], "")  # no lesson asked for: the records with none
         ana, rui = data["progress"]  # most watched first
         row = VideoProgress.objects.get(identity=self.ana)
         self.assertEqual(ana, {
-            "student": "42", "name": "Ana Lima", "seconds": 95, "duration": 100, "percent": 95, "position": 95,
+            "student": "42", "name": "Ana Lima", "ctx": "", "seconds": 95, "duration": 100, "percent": 95, "position": 95,
             "completed": True, "completed_at": row.completed_at.isoformat(),
             "started_at": row.first_seen.isoformat(), "last_seen_at": row.last_seen.isoformat(),
         })
         self.assertEqual((rui["student"], rui["seconds"], rui["percent"], rui["completed"], rui["completed_at"]),
                          ("7", 30, 30, False, None))
+
+    def test_a_lesson_asks_for_its_own_records(self):
+        lesson = "aula.Ab3dEf-_0123456789xyzQ"
+        progress.report(self.ana, self.media, 0, 0, 0, now=self.at(5000), context=lesson)
+        progress.report(self.ana, self.media, 0, 10, 10, now=self.at(5010), context=lesson)
+        mine = self.call(query=f"?student=42&ctx={lesson}").json()
+        self.assertEqual(mine["ctx"], lesson)
+        self.assertEqual([(row["ctx"], row["seconds"]) for row in mine["progress"]], [(lesson, 10)])
+        # Without a lesson: the records that have none, as before the lessons.
+        self.assertEqual(self.call(query="?student=42").json()["progress"][0]["seconds"], 95)
+        # A lesson with no record of this student: an empty list, not an error.
+        self.assertEqual(self.call(query="?ctx=aula.nenhuma").json()["progress"], [])
+        bad = self.call(query="?ctx=aula%20com%20espaco")
+        self.assertEqual((bad.status_code, bad.json()["field"]), (400, "ctx"))
 
     def test_only_the_integrations_own_students(self):
         mine = self.call().json()["progress"]
@@ -698,6 +714,30 @@ class StudioTests(ProgressTestCase):
         self.assertIn("Escola Virtual", html)
         self.assertIn("?format=csv", html)
 
+    def test_a_person_in_two_lessons_is_one_line_with_the_best_of_them(self):
+        lesson = "aula.Ab3dEf-_0123456789xyzQ"
+        for moment in range(0, 30, 10):
+            progress.report(self.ana, self.media, moment, moment + 10, moment + 10,
+                            now=self.at(5010 + moment), context=lesson)
+        self.client.force_login(self.owner)
+        page = self.client.get(self.url)
+        self.assertEqual((page.context["people"], page.context["completed"]), (2, 1))
+        self.assertEqual([(row["name"], row["lessons"], row["percent"], bool(row["completed_at"]))
+                          for row in page.context["rows"]],
+                         [("Ana Lima", 2, 95.0, True), ("Rui Souza", 1, 30.0, False)])
+
+    def test_the_spreadsheet_has_a_line_per_lesson(self):
+        lesson = "aula.Ab3dEf-_0123456789xyzQ"
+        progress.report(self.ana, self.media, 0, 10, 10, now=self.at(5010), context=lesson)
+        self.client.force_login(self.owner)
+        response = self.client.get(self.url, {"format": "csv"})
+        lines = response.content.decode("utf-8-sig").splitlines()
+        self.assertEqual(len(lines), 4)
+        # Name, site, id on the site, lesson: one line for each record.
+        self.assertEqual(sorted((line.split(",")[2], line.split(",")[3]) for line in lines[1:]),
+                         sorted([("42", ""), ("42", lesson), ("7", "")]))
+        self.assertIn("Aula", lines[0].split(",")[3])
+
     def test_the_spreadsheet(self):
         self.client.force_login(self.owner)
         response = self.client.get(self.url, {"format": "csv"})
@@ -706,7 +746,7 @@ class StudioTests(ProgressTestCase):
         lines = response.content.decode("utf-8-sig").splitlines()
         self.assertEqual(len(lines), 3)
         ana = lines[1].split(",")
-        self.assertEqual((ana[0], ana[1], ana[2], ana[5]), ("Ana Lima", "Escola Virtual", "42", "95"))
+        self.assertEqual((ana[0], ana[1], ana[2], ana[6]), ("Ana Lima", "Escola Virtual", "42", "95"))
         self.assertTrue(ana[-1])  # when she completed it
         self.assertTrue(lines[2].endswith(","))  # Rui did not
 
@@ -1237,3 +1277,169 @@ class DeletedElsewhereTests(ProgressTestCase):
     def test_deleting_many_at_once_as_the_admin_does(self):
         ExternalIdentity.objects.filter(pk__in=[self.ana.pk, self.rui.pk]).delete()
         self.assertEqual(self.students(), [])
+
+
+class LessonTests(ProgressTestCase):
+    """The same video in two lessons of a site is two records: each lesson's
+    progress and completion is its own, and the clock they are paid by is one."""
+
+    LESSON_A = "aula.Ab3dEf-_0123456789xyzQ"
+    LESSON_B = "aula.Zz9yX-_0123456789abcde"
+
+    def setUp(self):
+        super().setUp()
+        self.session, self.ana = self.person()
+
+    def play_in(self, context, start, end, at, media=None):
+        return progress.report(self.ana, media or self.media, start, end, end, now=self.at(at), context=context)
+
+    def watch_in(self, context, upto, clock=0, media=None):
+        """Really watch from 0 to ``upto`` in one lesson, a notice every ten seconds."""
+        outcome = self.play_in(context, 0, 0, clock, media=media)
+        moment = 0
+        while moment < upto:
+            following = min(upto, moment + 10)
+            clock += 10
+            outcome = self.play_in(context, moment, following, clock, media=media)
+            moment = following
+        return outcome
+
+    def test_the_same_video_in_two_lessons_is_two_records(self):
+        self.watch_in(self.LESSON_A, 30)
+        self.watch_in(self.LESSON_B, 10, clock=100)
+        found = {row.context: row.seconds for row in VideoProgress.objects.filter(identity=self.ana, media=self.media)}
+        self.assertEqual(found, {self.LESSON_A: 30, self.LESSON_B: 10})
+        self.assertIsNone(progress.find(self.ana, self.media, "aula.nenhuma"))
+
+    def test_completing_one_lesson_does_not_complete_the_other(self):
+        self.watch_in(self.LESSON_A, 90)
+        self.watch_in(self.LESSON_B, 50, clock=200)
+        self.assertTrue(progress.find(self.ana, self.media, self.LESSON_A).completed)
+        self.assertFalse(progress.find(self.ana, self.media, self.LESSON_B).completed)
+        self.assertEqual(progress.find(self.ana, self.media, self.LESSON_B).seconds, 50)
+
+    def test_the_lessons_share_one_clock(self):
+        self.play_in(self.LESSON_A, 0, 0, 0)
+        self.assertEqual(self.play_in(self.LESSON_A, 0, 10, 10).credited, 10)
+        # The other lesson, in the same ten seconds: the same player, the same clock.
+        self.assertEqual(self.play_in(self.LESSON_B, 50, 60, 10).credited, 10)
+        self.assertEqual(self.play_in(self.LESSON_B, 70, 80, 10).credited, progress.SLACK)
+        self.assertEqual(self.play_in(self.LESSON_A, 85, 95, 10).credited, 0)
+        total = sum(VideoProgress.objects.filter(identity=self.ana, media=self.media).values_list("seconds", flat=True))
+        self.assertEqual(total, 10 * progress.MAX_RATE + progress.SLACK)
+
+    def test_two_lessons_at_twice_the_speed_are_paid_as_one_player(self):
+        lecture = self.video("Palestra", 3600.0)
+        self.play_in(self.LESSON_A, 0, 0, 0, media=lecture)
+        self.play_in(self.LESSON_B, 1200, 1200, 0, media=lecture)
+        for second in range(1, 41):  # forty seconds of clock, two seconds of video in each lesson every second
+            self.play_in(self.LESSON_A, (second - 1) * 2, second * 2, second, media=lecture)
+            self.play_in(self.LESSON_B, 1200 + (second - 1) * 2, 1200 + second * 2, second, media=lecture)
+        total = sum(VideoProgress.objects.filter(identity=self.ana, media=lecture).values_list("seconds", flat=True))
+        self.assertLessEqual(total, 40 * progress.MAX_RATE + progress.SLACK + 0.01)
+        self.assertGreater(total, 40 * progress.MAX_RATE * 0.5)  # and it was counted, not refused
+
+    def test_the_person_is_locked_while_a_notice_is_taken(self):
+        self.play_in(self.LESSON_A, 0, 0, 0)
+        with mock.patch.object(ExternalIdentity.objects, "select_for_update",
+                               wraps=ExternalIdentity.objects.select_for_update) as locked:
+            self.play_in(self.LESSON_B, 0, 10, 10)
+        self.assertTrue(locked.called)
+
+    def frame(self, session, body, at, media=None):
+        url = reverse("integrations:media_progress", args=[(media or self.media).uid])
+        with mock.patch.object(progress, "_now", return_value=self.at(at)):
+            return self.client.post(url, json.dumps(body), content_type="application/json",
+                                    headers={"Authorization": f"Bearer {session}"})
+
+    def read_by_frame(self, session, media=None):
+        url = reverse("integrations:media_progress", args=[(media or self.media).uid])
+        return self.client.get(url, headers={"Authorization": f"Bearer {session}"}).json()
+
+    def test_the_frame_counts_each_lesson_apart(self):
+        # The same student, in two lessons: the session says which one it is.
+        session_a, _ = self.person(ctx=self.LESSON_A)
+        session_b, _ = self.person(ctx=self.LESSON_B)
+        self.assertEqual(self.frame(session_a, {"position": 0}, 0).status_code, 200)
+        clock, moment = 0, 0
+        while moment < 90:
+            following = min(90, moment + 10)
+            clock += 10
+            answer = self.frame(session_a, {"position": following, "from": moment, "to": following}, clock)
+            self.assertEqual(answer.status_code, 200, answer.content)
+            moment = following
+        self.assertTrue(answer.json()["completed_now"])
+        self.assertEqual(self.frame(session_b, {"position": 50, "from": 0, "to": 50}, 200).status_code, 400)  # too long a notice
+        for second in range(0, 50, 10):
+            answer = self.frame(session_b, {"position": second + 10, "from": second, "to": second + 10}, 200 + second)
+            self.assertEqual(answer.status_code, 200, answer.content)
+        self.assertTrue(self.read_by_frame(session_a)["completed"])
+        self.assertEqual((self.read_by_frame(session_b)["completed"], self.read_by_frame(session_b)["seconds"]),
+                         (False, 50))
+
+
+class LessonNewsTests(ProgressTestCase):
+    """A completion in a lesson is news of its own, one per lesson, and
+    forgetting someone takes all of it."""
+
+    LESSON_A = "aula.Ab3dEf-_0123456789xyzQ"
+    LESSON_B = "aula.Zz9yX-_0123456789abcde"
+
+    def setUp(self):
+        super().setUp()
+        Integration.objects.filter(pk=self.integration.pk).update(webhook_url=HOOK)
+        self.integration.refresh_from_db()
+        _session, self.ana = self.person()
+        _session, self.rui = self.person(sub="7", name="Rui")
+
+    def complete(self, identity, context, clock=0):
+        """Really watch the whole video in one lesson (or none), from ``clock``
+        on: one person's lessons share one clock, so each starts later."""
+        progress.report(identity, self.media, 0, 0, 0, now=self.at(clock), context=context)
+        for moment in range(0, 100, 10):
+            clock += 10
+            last = progress.report(identity, self.media, moment, moment + 10, moment + 10,
+                                   now=self.at(clock), context=context)
+        return last
+
+    def test_each_lesson_is_told_once_and_its_subject_keeps_it_apart(self):
+        with self.captureOnCommitCallbacks(execute=False):
+            self.complete(self.ana, self.LESSON_A, clock=0)
+            self.complete(self.ana, self.LESSON_B, clock=1000)
+            self.complete(self.ana, "", clock=2000)
+            self.complete(self.rui, self.LESSON_A, clock=0)
+        news = {item.subject: item for item in WebhookDelivery.objects.filter(event="video.completed")}
+        self.assertEqual(len(news), 4)
+        for subject in news:
+            self.assertLessEqual(len(subject), 64)
+        mine = sorted(subject for subject in news if subject.startswith(f"{self.media.uid}:{self.ana.pk}"))
+        self.assertEqual(len(mine), 3)
+        self.assertEqual(sorted(news[s].payload.get("ctx") for s in mine if "ctx" in news[s].payload),
+                         sorted([self.LESSON_A, self.LESSON_B]))
+        self.assertNotIn("ctx", news[f"{self.media.uid}:{self.ana.pk}"].payload)  # no lesson: no ctx in the news
+
+    def test_forgetting_someone_takes_their_news_of_every_lesson(self):
+        with self.captureOnCommitCallbacks(execute=False):
+            self.complete(self.ana, self.LESSON_A, clock=0)
+            self.complete(self.ana, self.LESSON_B, clock=1000)
+            self.complete(self.ana, "", clock=2000)
+            self.complete(self.rui, self.LESSON_A, clock=0)
+        self.ana.delete()
+        left = list(WebhookDelivery.objects.filter(event="video.completed").values_list("payload", flat=True))
+        self.assertEqual([payload["student"] for payload in left], ["7"])
+
+
+class AdminTests(ProgressTestCase):
+    """The Admin lists the lesson of each record and filters by it."""
+
+    def test_the_admin_shows_and_filters_the_lesson(self):
+        lesson = "aula.Ab3dEf-_0123456789xyzQ"
+        _session, ana = self.person()
+        progress.report(ana, self.media, 0, 10, 10, now=self.at(10), context=lesson)
+        admin = User.objects.create_superuser(email="admin@example.com", password="x" * 20)
+        self.client.force_login(admin)
+        page = self.client.get(reverse("admin:integrations_videoprogress_changelist"))
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("context", page.context["cl"].list_display)
+        found = self.client.get(reverse("admin:integrations_videoprogress_changelist"), {"context__exact": lesson})
+        self.assertEqual([row.context for row in found.context["cl"].result_list], [lesson])

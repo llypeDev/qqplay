@@ -45,10 +45,10 @@ class VideoProgressAdmin(admin.ModelAdmin):
     """What each person watched of each video: to look at, not to edit (the
     count is the server's, see progress.py)."""
 
-    list_display = ["identity", "media", "seconds", "duration", "completed_at", "last_seen"]
-    list_filter = ["identity__integration", ("completed_at", admin.EmptyFieldListFilter)]
+    list_display = ["identity", "media", "context", "seconds", "duration", "completed_at", "last_seen"]
+    list_filter = ["identity__integration", "context", ("completed_at", admin.EmptyFieldListFilter)]
     search_fields = ["identity__name", "identity__external_id", "media__title", "media__uid"]
-    readonly_fields = ["identity", "media", "ranges", "seconds", "position", "duration", "completed_at",
+    readonly_fields = ["identity", "media", "context", "ranges", "seconds", "position", "duration", "completed_at",
                        "first_seen", "last_seen", "paced_until"]
 
     def has_add_permission(self, request):

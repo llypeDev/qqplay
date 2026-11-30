@@ -295,6 +295,9 @@ class VideoProgress(models.Model):
         "media.Media", on_delete=models.CASCADE, related_name="progress", db_index=False,
         verbose_name=_("media item"),
     )
+    #: The lesson the person watched it in (the ``ctx`` of their token, see
+    #: tokens.py); "" for the video itself, with no lesson around it.
+    context = models.CharField(max_length=64, blank=True, default="", verbose_name=_("lesson context"))
     #: The stretches played, as [start, end] pairs in seconds, in order and
     #: never overlapping: watching the same minute twice counts once.
     ranges = models.JSONField(default=list, blank=True, verbose_name=_("stretches watched"))
@@ -319,7 +322,9 @@ class VideoProgress(models.Model):
         verbose_name_plural = _("video progress")
         ordering = ["-seconds"]
         constraints = [
-            models.UniqueConstraint(fields=["identity", "media"], name="one_progress_per_person_per_video")
+            models.UniqueConstraint(
+                fields=["identity", "media", "context"], name="one_progress_per_person_video_context",
+            )
         ]
         indexes = [
             models.Index(fields=["media", "-seconds"], name="progress_by_video"),

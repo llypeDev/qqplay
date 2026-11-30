@@ -32,6 +32,7 @@
               <th>{% translate "Site" %}</th>
               <th>{% translate "Started at" %}</th>
               <th>{% translate "Last seen at" %}</th>
+              <th class="num">{% translate "Lessons" %}</th>
               <th class="num">{% translate "Watched" %}</th>
               <th class="num">%</th>
               <th>{% translate "Completed at" %}</th>
@@ -44,6 +45,7 @@
                 <td class="muted">{{ row.site }} <span class="mono">· {{ row.site_id|truncatechars:24 }}</span></td>
                 <td class="muted nowrap"><time datetime="{{ row.first_seen|date:'c' }}" data-local>{{ row.first_seen|date:"SHORT_DATETIME_FORMAT" }}</time></td>
                 <td class="muted nowrap"><time datetime="{{ row.last_seen|date:'c' }}" data-local>{{ row.last_seen|date:"SHORT_DATETIME_FORMAT" }}</time></td>
+                <td class="num">{{ row.lessons }}</td>
                 <td class="num">{{ row.watched }} <span class="muted">/ {{ media.duration_label }}</span></td>
                 <td class="num">{{ row.percent|floatformat:0 }}</td>
                 <td class="nowrap">{% if row.completed_at %}<time datetime="{{ row.completed_at|date:'c' }}" data-local>{{ row.completed_at|date:"SHORT_DATETIME_FORMAT" }}</time>{% else %}<span class="muted">—</span>{% endif %}</td>

@@ -420,7 +420,11 @@ def video_progress(request, integration, uid: str):
     """Who watched a video, how much of it, and who completed it: only the
     people who came through this integration.
 
-    GET ?student=<their id on the site>   one student (an empty list if they
+    GET ?ctx=<the lesson's id, as its token named it>
+                                          only what was watched in that lesson
+                                          (and "" with no ctx: what was watched
+                                          outside a lesson)
+        ?student=<their id on the site>   one student (an empty list if they
                                           never played it)
         ?completed=1                      only who completed it (0: who did not)
         ?page=2                           200 at a time, most watched first
@@ -430,7 +434,10 @@ def video_progress(request, integration, uid: str):
     media = _shared_with(integration, Media.objects.filter(owner_id=integration.owner_id, uid=uid), "media_id").first()
     if media is None:
         return _error(_("No such video."), 404)
-    found = watching.people(media, integration)
+    lesson = request.GET.get("ctx")
+    if lesson is not None and not tokens.CONTEXT_RE.fullmatch(lesson):
+        return _school_refusal(_("The lesson (ctx) is not a valid id."), "ctx")
+    found = watching.people(media, integration, context=lesson or "")
     student_id = request.GET.get("student")
     if student_id is not None:
         found = found.filter(identity__external_id=student_id[:200])
@@ -442,6 +449,7 @@ def video_progress(request, integration, uid: str):
     rows = found[(page - 1) * PROGRESS_PAGE: page * PROGRESS_PAGE]
     return JsonResponse({
         "video": media.uid,
+        "ctx": lesson or "",
         "duration": round(float(media.duration_seconds or 0), 1),
         "complete_at": watching.COMPLETE_PERCENT,
         "total": total,
@@ -450,6 +458,7 @@ def video_progress(request, integration, uid: str):
             {
                 "student": row.identity.external_id,
                 "name": row.identity.name,
+                "ctx": row.context,
                 **watching.as_data(row, media),
                 "started_at": row.first_seen.isoformat(),
                 "last_seen_at": row.last_seen.isoformat(),

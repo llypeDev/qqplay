@@ -7,9 +7,12 @@ of that is taken on trust: a browser is its owner's to script.
 - Only time really played counts. The stretches are kept as a union, so the
   same minute watched twice is one minute, and dragging the bar to the end
   adds nothing: no stretch was played on the way.
+- A video may be in several lessons: each lesson keeps its own record of it
+  (``context``, the lesson's id from the site's token), so finishing one does
+  not finish another. The clock below is still one per person and video.
 - What is counted keeps pace with the server's clock. Each person has, for
   each video, a moment up to which their notices are paid for
-  (``paced_until``): what a notice adds to the count moves it forward by
+  (``paced_until``, the latest of their records of it): what a notice adds to the count moves it forward by
   that much divided by ``MAX_RATE`` (the fastest the player goes), and a
   notice that adds nothing (one sent again because its answer was lost on
   the way back) costs nothing. A new stretch is
@@ -36,6 +39,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from django.db import IntegrityError, transaction
+from django.db.models import Max
 from django.utils import timezone
 
 from apps.media.models import Media
@@ -139,20 +143,30 @@ def _clip(ranges, duration: float) -> list[list[float]]:
     return [[a, min(b, duration)] for a, b in ranges if a < duration]
 
 
-def _locked(identity: ExternalIdentity, media: Media) -> tuple[VideoProgress, bool]:
-    """The person's record for the video, held until the transaction ends, so
-    two notices at once are taken one after the other. Made empty the first
-    time, and then ``fresh`` is True: its clock is given it by the caller, once
-    the record is held (see report). Nothing about the time is read here."""
+def _locked(identity: ExternalIdentity, media: Media, context: str = "") -> tuple[VideoProgress, bool]:
+    """The person's record for the video in this lesson, held until the
+    transaction ends, so two notices at once are taken one after the other.
+    The person themselves is held first: every record of theirs shares one
+    clock (report), so their notices about any video and lesson are taken one
+    at a time. Made empty the first time, and then ``fresh`` is True: its clock
+    is given it by the caller, once the record is held (see report). Nothing
+    about the time is read here."""
+    if ExternalIdentity.objects.select_for_update().filter(pk=identity.pk).first() is None:
+        raise ProgressError("The record is gone: send the notice again.", "retry")
+
     def held():
-        return VideoProgress.objects.select_for_update().filter(identity=identity, media=media).first()
+        return VideoProgress.objects.select_for_update().filter(
+            identity=identity, media=media, context=context,
+        ).first()
 
     row = held()
     fresh = False
     if row is None:
         try:
             with transaction.atomic():
-                VideoProgress.objects.create(identity=identity, media=media, duration=media.duration_seconds)
+                VideoProgress.objects.create(
+                    identity=identity, media=media, context=context, duration=media.duration_seconds,
+                )
             fresh = True
         except IntegrityError:  # their other tab made it first
             pass
@@ -178,9 +192,11 @@ def read(data) -> tuple[float, float, float]:
     return start, end, position
 
 
-def report(identity: ExternalIdentity, media: Media, start: float, end: float, position: float, now=None) -> Outcome:
+def report(identity: ExternalIdentity, media: Media, start: float, end: float, position: float, now=None,
+           context: str = "") -> Outcome:
     """Take one notice from the player: the stretch [start, end] it played
-    since the last one, and where it is now."""
+    since the last one, and where it is now. ``context`` is the lesson it was
+    played in ("" for none): each lesson keeps its own record of the video."""
     duration = float(media.duration_seconds or 0)
     if not tracks(media):
         raise ProgressError("This media has no length to measure.", "untracked")
@@ -195,7 +211,7 @@ def report(identity: ExternalIdentity, media: Media, start: float, end: float, p
 
     completed_now = False
     with transaction.atomic():
-        row, fresh = _locked(identity, media)
+        row, fresh = _locked(identity, media, context)
         # The clock is read once the record is held, and everything below uses
         # that one reading. A notice that waited for the lock was taken at an
         # earlier moment, and the notice ahead of it may have written since:
@@ -203,9 +219,15 @@ def report(identity: ExternalIdentity, media: Media, start: float, end: float, p
         # count the same time again.
         now = _now() if now is None else now
         row.identity, row.media = identity, media  # known already: not asked for again
-        # What the clock, here and not there, has run past the moment their
-        # notices are paid up to. Time away counts for one notice at the most.
-        base = max(row.paced_until or now, now - timedelta(seconds=MAX_SPAN / MAX_RATE))
+        # The person's clock for this video is the latest moment paid up to
+        # by any of their records of it, whichever lesson it was in: two
+        # lessons playing the same video at once are paid as one player.
+        # What the clock, here and not there, has run past that moment is what
+        # is owed. Time away counts for one notice at the most.
+        latest = VideoProgress.objects.filter(identity=identity, media=media).aggregate(
+            latest=Max("paced_until"),
+        )["latest"]
+        base = max(latest or now, now - timedelta(seconds=MAX_SPAN / MAX_RATE))
         # It is never further ahead than one notice could carry (MAX_SPAN at
         # MAX_RATE). A notice written by a server whose clock ran ahead would
         # otherwise leave the person with nothing counted for as long as that
@@ -241,8 +263,8 @@ def report(identity: ExternalIdentity, media: Media, start: float, end: float, p
     return Outcome(row, credited=round(max(0.0, row.seconds - before), 2), completed_now=completed_now)
 
 
-def find(identity: ExternalIdentity, media: Media) -> VideoProgress | None:
-    return VideoProgress.objects.filter(identity=identity, media=media).first()
+def find(identity: ExternalIdentity, media: Media, context: str = "") -> VideoProgress | None:
+    return VideoProgress.objects.filter(identity=identity, media=media, context=context).first()
 
 
 def as_data(row: VideoProgress | None, media: Media) -> dict:
@@ -258,12 +280,16 @@ def as_data(row: VideoProgress | None, media: Media) -> dict:
     }
 
 
-def people(media: Media, integration=None):
+def people(media: Media, integration=None, context: str | None = None):
     """Everyone who watched the video, most seconds first: the people of one
-    integration, or of every integration when none is given (the studio)."""
+    integration, or of every integration when none is given (the studio).
+    With a ``context``, only the records of that lesson (and "" for none);
+    without one, the records of every lesson."""
     found = VideoProgress.objects.filter(media=media).select_related("identity", "identity__integration")
     if integration is not None:
         found = found.filter(identity__integration=integration)
+    if context is not None:
+        found = found.filter(context=context)
     return found.order_by("-seconds", "first_seen", "pk")
 
 

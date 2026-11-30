@@ -77,6 +77,17 @@ class TokenTests(IntegrationTestCase):
         self.assertEqual(person.email, "")
         self.assertFalse(person.moderator)  # only a real true counts
 
+    def test_a_lesson_is_named_by_ctx(self):
+        lesson = "aula.Ab3dEf-_0123456789xyzQ"
+        self.assertEqual(tokens.verify(self.token(ctx=lesson)).context, lesson)
+        self.assertEqual(tokens.verify(self.token()).context, "")  # a training, or the video itself
+        self.assertEqual(tokens.verify(self.token(ctx=None)).context, "")
+
+    def test_a_ctx_that_is_not_a_lesson_id_is_refused(self):
+        for ctx in ("", "x" * 65, "com espaço", "aula/../x", "aula;drop", 42, ["aula"], True):
+            with self.assertRaises(tokens.TokenError, msg=repr(ctx)):
+                tokens.verify(self.token(ctx=ctx))
+
     def assertRefused(self, token):
         with self.assertRaises(tokens.TokenError):
             tokens.verify(token)

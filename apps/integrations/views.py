@@ -126,10 +126,13 @@ def session(request):
         diagnostics.record(integration, "origin", detail, said)
         return JsonResponse({"detail": detail, "code": "origin"}, status=403)
 
-    return _signed_in(integration, identities.sync(person), said, secret_version=person.secret_version)
+    return _signed_in(
+        integration, identities.sync(person), said, secret_version=person.secret_version, context=person.context,
+    )
 
 
-def _signed_in(integration, identity, said="", *, secret_version="", method="token", lifetime=sessions.LIFETIME):
+def _signed_in(integration, identity, said="", *, secret_version="", method="token", lifetime=sessions.LIFETIME,
+               context=""):
     """The answer every way of signing in ends with: the session, how long it
     lasts and who the person is, for the frame to show."""
     if identity.is_blocked or not identity.user.is_active:
@@ -138,7 +141,7 @@ def _signed_in(integration, identity, said="", *, secret_version="", method="tok
     Integration.objects.filter(pk=integration.pk).update(last_used_at=timezone.now())
     return JsonResponse(
         {
-            "session": sessions.issue(identity, secret_version, method, lifetime),
+            "session": sessions.issue(identity, secret_version, method, lifetime, context),
             "expires_in": lifetime,
             "user": {
                 "id": identities.person_key(identity),
@@ -638,28 +641,57 @@ def _clock(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
 
 
+def _line(row, **more) -> dict:
+    """One record of a video's progress, as the studio shows it."""
+    return {
+        "name": row.identity.name or row.identity.external_id,
+        "site": row.identity.integration.name,
+        "site_id": row.identity.external_id,
+        "ctx": row.context,
+        "first_seen": row.first_seen,
+        "last_seen": row.last_seen,
+        "seconds": row.seconds,
+        "watched": _clock(row.seconds),
+        "percent": row.percent,
+        "completed_at": row.completed_at,
+        **more,
+    }
+
+
+def _people_lines(media) -> list[dict]:
+    """One line per person: the best of their records of the video (the most
+    seconds, in whichever lesson), completed when any of them is, and how many
+    lessons they watched it in. Most watched first, as the records are."""
+    people: dict = {}
+    for row in watching.people(media):
+        found = people.get(row.identity_id)
+        if found is None:
+            found = people[row.identity_id] = {
+                "best": row, "lessons": 0, "first_seen": row.first_seen, "last_seen": row.last_seen,
+                "completed_at": None,
+            }
+        found["lessons"] += 1
+        found["first_seen"] = min(found["first_seen"], row.first_seen)
+        found["last_seen"] = max(found["last_seen"], row.last_seen)
+        if row.completed_at and (found["completed_at"] is None or row.completed_at < found["completed_at"]):
+            found["completed_at"] = row.completed_at
+    return [
+        _line(item["best"], lessons=item["lessons"], first_seen=item["first_seen"], last_seen=item["last_seen"],
+              completed_at=item["completed_at"])
+        for item in people.values()
+    ]
+
+
 @login_required
 def video_progress(request, uid: str):
     """Who watched a video, how much of it, and who completed it: the people
-    of the school sites it shows on. ``?format=csv`` for a spreadsheet."""
+    of the school sites it shows on, one line each (with how many lessons).
+    ``?format=csv`` for a spreadsheet: one line for each person and lesson."""
     media = get_object_or_404(Media.objects.select_related("owner"), uid=uid)
     if not watching.readable_by(request.user, media):
         raise Http404("media not found")
-    rows = [
-        {
-            "name": row.identity.name or row.identity.external_id,
-            "site": row.identity.integration.name,
-            "site_id": row.identity.external_id,
-            "first_seen": row.first_seen,
-            "last_seen": row.last_seen,
-            "seconds": row.seconds,
-            "watched": _clock(row.seconds),
-            "percent": row.percent,
-            "completed_at": row.completed_at,
-        }
-        for row in watching.people(media)
-    ]
     if request.GET.get("format") == "csv":
+        records = [_line(row) for row in watching.people(media)]
         import csv
 
         from django.http import HttpResponse
@@ -669,18 +701,19 @@ def video_progress(request, uid: str):
         response.write("\ufeff")  # so spreadsheet programs read the accents right
         writer = csv.writer(response)
         writer.writerow([
-            _("Name"), _("Site"), _("Id on the site"), _("Started at"), _("Last seen at"),
+            _("Name"), _("Site"), _("Id on the site"), _("Lesson"), _("Started at"), _("Last seen at"),
             _("Seconds watched"), _("Percent watched"), _("Completed at"),
         ])
-        for row in rows:
+        for row in records:
             writer.writerow([
-                _cell(row["name"]), _cell(row["site"]), _cell(row["site_id"]),
+                _cell(row["name"]), _cell(row["site"]), _cell(row["site_id"]), _cell(row["ctx"]),
                 timezone.localtime(row["first_seen"]).strftime("%Y-%m-%d %H:%M"),
                 timezone.localtime(row["last_seen"]).strftime("%Y-%m-%d %H:%M"),
                 int(row["seconds"]), str(row["percent"]).replace(".", ","),
                 timezone.localtime(row["completed_at"]).strftime("%Y-%m-%d %H:%M") if row["completed_at"] else "",
             ])
         return response
+    rows = _people_lines(media)
     return render(request, "integrations/video_progress.html", {
         "media": media,
         "rows": rows,

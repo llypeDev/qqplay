@@ -892,9 +892,17 @@ alunos da integração que assina o token, e só de vídeos do dono dela.
 
 | Parâmetro | |
 | --- | --- |
+| `ctx=<id da aula>` | só o que foi assistido naquela aula (o `ctx` que o token do aluno trouxe, ver abaixo). Sem `ctx`, só o que foi assistido fora de aula (treinamentos, visitas). Um `ctx` sem registros devolve lista vazia; um `ctx` mal formado devolve 400 com `field: "ctx"` |
 | `student=<id do aluno na escola>` | só esse aluno (lista vazia se ele nunca tocou o vídeo) |
 | `completed=1` ou `0` | só quem concluiu, ou só quem não concluiu |
 | `page=2` | 200 por página, de quem mais assistiu para quem menos |
+
+O mesmo vídeo pode estar em mais de uma aula da escola, e cada aula tem o seu
+progresso e a sua conclusão. O token de **aula** (`scope` de pessoa, não de
+API) traz a claim `ctx` (opcional, ver `docs/contrato-escola.md`, seção 6), e a
+sessão que o quadro abre guarda essa aula: cada aviso do player é contado na
+aula dele. Um token de treinamento, ou sem `ctx`, conta na aula vazia. Para
+saber a conclusão de uma aula, a escola consulta com o `ctx` dessa aula.
 
 ```bash
 curl "https://SEU_PORTAL/api/integrations/v1/videos/ID_DO_VIDEO/progress/?student=123" \
@@ -904,6 +912,7 @@ curl "https://SEU_PORTAL/api/integrations/v1/videos/ID_DO_VIDEO/progress/?studen
 ```json
 {
   "video": "k3x9w2aq71bz",
+  "ctx": "",
   "duration": 600.0,
   "complete_at": 90,
   "total": 1,
@@ -912,6 +921,7 @@ curl "https://SEU_PORTAL/api/integrations/v1/videos/ID_DO_VIDEO/progress/?studen
     {
       "student": "123",
       "name": "Ana Lima",
+      "ctx": "",
       "seconds": 541.2,
       "duration": 600.0,
       "percent": 90.2,
@@ -932,7 +942,8 @@ vídeo (`duration`, em segundos).
 
 **Webhook.** Quando a conclusão é gravada, o portal envia `video.completed`
 para o endereço de *Avisos para o seu servidor* da integração pela qual o
-aluno entrou, **uma única vez por aluno e vídeo**, com a assinatura, as novas
+aluno entrou, **uma única vez por aluno, vídeo e aula** (com `"ctx"` no corpo
+quando a conclusão foi numa aula), com a assinatura, as novas
 tentativas e o reenvio dos outros webhooks (seção *Webhooks*, mais abaixo):
 
 ```http
@@ -1232,7 +1243,7 @@ lives e os vídeos dele e sobre os alunos daquela integração.
 | `POST` | `lives/<id>/end/` | encerra |
 | `GET` | `lives/<id>/attendance/` | presença dos alunos da escola: id, nome, minutos, mensagens |
 | `GET` | `videos/` | os vídeos prontos do dono, cada um com a duração (`duration`, em segundos) |
-| `GET` | `videos/<id>/progress/` | quem assistiu ao vídeo, quanto e quem concluiu: `student`, `seconds`, `duration`, `percent`, `position`, `completed`, `completed_at`; `?student=<id>`, `?completed=1`, `?page=` ([Conclusão de vídeo](#conclusão-de-vídeo)) |
+| `GET` | `videos/<id>/progress/` | quem assistiu ao vídeo, quanto e quem concluiu, por aula: `student`, `ctx`, `seconds`, `duration`, `percent`, `position`, `completed`, `completed_at`; `?ctx=<aula>`, `?student=<id>`, `?completed=1`, `?page=` ([Conclusão de vídeo](#conclusão-de-vídeo)) |
 | `POST` | `students/<id>/block/`, `…/unblock/` | bloqueia ou libera um aluno |
 | `DELETE` | `students/<id>/` | exclui os dados do aluno; `?keep_messages=1` mantém as mensagens anônimas |
 | `GET` `POST` | `enrolments/` | a lista de matrículas: `?q=` busca; `POST` de um `{email, name, classes, teacher, id, active}` ou de `{"enrolments": [...]}` (até 1000) adiciona ou atualiza |
