@@ -544,6 +544,66 @@ class TokenLogTests(TestCase):
         self.assertIn(f"/media/s/[redigido]/media/2026/11/{self.uid}/clip.mp4", text)
         self.assertNotIn(self.token, text)
 
+    def test_a_token_in_a_query_string_is_redacted(self):
+        # The frames' scripts read ?token= from the address (the sign-in), so the
+        # page's own request carries it; access_token= is the same thing by another name.
+        from config.logredact import redact
+
+        self.assertEqual(
+            redact("GET /embed/api/live/x/state/?token=eyJhbGci.SEGREDO&after=3 HTTP/1.1"),
+            "GET /embed/api/live/x/state/?token=[redigido]&after=3 HTTP/1.1",
+        )
+        self.assertEqual(redact("/x/?a=1&access_token=SEGREDO"), "/x/?a=1&access_token=[redigido]")
+        self.assertEqual(redact("token=SEGREDO&b=2"), "token=[redigido]&b=2")  # a bare query string
+        self.assertEqual(redact("/x/?mytoken=1&token_type=bearer"), "/x/?mytoken=1&token_type=bearer")
+
+    def test_the_access_and_error_logs_keep_a_query_token_out(self):
+        Logger = _gunicorn_logger()
+
+        class Keep(logging.Handler):
+            def __init__(self):
+                super().__init__()
+                self.lines = []
+
+            def emit(self, record):
+                self.lines.append(record.getMessage())
+
+        keep = Keep()
+        names = (f"test.gunicorn.access.q.{self.uid}", f"test.gunicorn.error.q.{self.uid}")
+        loggers = [logging.getLogger(name) for name in names]
+        for each in loggers:
+            each.addHandler(keep)
+            each.setLevel(logging.DEBUG)
+            self.addCleanup(each.removeHandler, keep)
+        logger = Logger.__new__(Logger)
+        logger.cfg = SimpleNamespace(
+            accesslog="-", logconfig=None, logconfig_dict=None, logconfig_json=None, syslog=False,
+            disable_redirect_access_to_syslog=False, access_log_format=GUNICORN_ACCESS_FORMAT,
+        )
+        logger.access_log, logger.error_log = loggers
+        secret = "eyJhbGciOiJIUzI1NiJ9.SEGREDO-DA-QUERY.assinatura"
+        uri = f"/embed/api/live/x/state/?token={secret}&after=3"
+        environ = {
+            "REQUEST_METHOD": "GET", "RAW_URI": uri, "PATH_INFO": "/embed/api/live/x/state/",
+            "QUERY_STRING": f"token={secret}&after=3", "SERVER_PROTOCOL": "HTTP/1.1",
+            "REMOTE_ADDR": "203.0.113.7", "HTTP_REFERER": f"https://escola.example.com/aula?token={secret}",
+            "HTTP_USER_AGENT": "teste",
+        }
+        logger.access(SimpleNamespace(status="200 OK", sent=10, headers=[]), [], environ, timedelta(milliseconds=3))
+        logger.error("Error handling request %s", uri)
+        text = chr(10).join(keep.lines)
+        self.assertIn("token=[redigido]", text)
+        self.assertNotIn("SEGREDO-DA-QUERY", text)
+
+    def test_the_console_filter_redacts_a_query_token(self):
+        from config.logredact import TokenRedactionFilter
+
+        record = logging.LogRecord("django.request", logging.WARNING, __file__, 1, "Not Found: %s",
+                                   ("/x/?token=SEGREDO-DA-QUERY",), None)
+        TokenRedactionFilter().filter(record)
+        self.assertNotIn("SEGREDO-DA-QUERY", record.getMessage())
+        self.assertIn("token=[redigido]", record.getMessage())
+
     def test_the_console_keeps_the_token_out_of_a_refused_link(self):
         consoles = [handler for handler in logging.getLogger().handlers if isinstance(handler, logging.StreamHandler)]
         self.assertEqual(len(consoles), 1)
