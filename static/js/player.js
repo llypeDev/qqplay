@@ -20,6 +20,12 @@
  *     </video>
  *   </div>
  *
+ * The school may take two things off its frame (apps.integrations, the claim
+ * "player"): data-speed="0" (no speed menu, no speed keys, normal speed only)
+ * and data-stats="0" (no "stats for nerds"). Left out, both are offered. The
+ * server gives the choice; a session that arrives later calls
+ * AkonPlayer.restrict(scope, {speed, stats}).
+ *
  * Live streams (data-live="1", or detected from the playlist) get a seek bar
  * over the window the server keeps, a LIVE button that jumps to the newest
  * moment, and reconnect by themselves when the stream drops for a while.
@@ -351,6 +357,9 @@
       nextTitle: d.nextTitle || "",
       prevUrl: d.prevUrl || "",
       embed: flag(d.embed),
+      // The school's choice (see the header): on unless the frame says "0".
+      allowSpeed: d.speed !== "0",
+      allowStats: d.stats !== "0",
       brandUrl: d.brandUrl || "",
       brandLabel: d.brandLabel || "",
       visualizer: flag(d.visualizer),
@@ -1148,6 +1157,12 @@
       save("muted", video.muted && !self.autoMuted);
     });
     on(video, "ratechange", function () {
+      // Normal speed only where the school says so, whatever changed it (the
+      // console too): it goes back to 1 and that is not saved as the reader's rate.
+      if (!self.opts.allowSpeed) {
+        if (video.playbackRate !== 1) video.playbackRate = 1;
+        return;
+      }
       save("rate", video.playbackRate);
     });
     on(video, "ended", function () {
@@ -1463,15 +1478,30 @@
   };
 
   Player.prototype.applyRate = function () {
+    if (!this.opts.allowSpeed) this.rate = 1;
     if (!this.rate) return;
     this.video.defaultPlaybackRate = this.rate;
     if (this.video.playbackRate !== this.rate) this.video.playbackRate = this.rate;
   };
 
   Player.prototype.setRate = function (rate) {
+    if (!this.opts.allowSpeed) return;
     this.rate = rate;
     this.applyRate();
     this.flash(rate + "×", "speed");
+  };
+
+  // The school's choice for this frame (see the header). It only takes things
+  // off: a choice made for the frame holds until the page is loaded again, so
+  // a later answer without it (a session that ended) cannot give them back.
+  Player.prototype.restrict = function (offer) {
+    if (offer && offer.speed === false) this.opts.allowSpeed = false;
+    if (offer && offer.stats === false) this.opts.allowStats = false;
+    this.applyRate();
+    if (!this.opts.allowStats && this.statsOn) this.toggleStats(false);
+    if (!this.opts.allowSpeed && this.menu && this.menu.getAttribute("data-page") === "speed") {
+      this.renderMenu("main");
+    }
   };
 
   Player.prototype.stepRate = function (direction) {
@@ -2031,6 +2061,8 @@
       role: role,
       "aria-checked": spec.checked === undefined ? null : spec.checked ? "true" : "false",
     });
+    // Which option the item is, for the frame's own checks (the school's choice).
+    if (spec.option) item.setAttribute("data-option", spec.option);
     if (spec.back) {
       item.appendChild(h("span", "pl-mi-icon", { html: icon("chevLeft") }));
       item.appendChild(h("span", "pl-mi-label", { text: spec.label }));
@@ -2145,9 +2177,11 @@
         }));
       });
     } else {
-      // A live stream cannot be played faster than it happens.
-      if (!this.live) {
+      // A live stream cannot be played faster than it happens; a school may
+      // keep the speed menu off its frame.
+      if (!this.live && this.opts.allowSpeed) {
         menu.appendChild(self.menuItem({
+          option: "speed",
           icon: "speed",
           label: gettext("Playback speed"),
           value: rateLabel(video.playbackRate),
@@ -2176,7 +2210,8 @@
           },
         }));
       }
-      menu.appendChild(self.menuItem({
+      if (this.opts.allowStats) menu.appendChild(self.menuItem({
+        option: "stats",
         icon: "stats",
         // Translators: technical overlay with stream statistics (resolution, bitrate, buffer…).
         label: gettext("Stats for nerds"),
@@ -2202,6 +2237,7 @@
   Player.prototype.toggleStats = function (force) {
     var self = this;
     var turnOn = typeof force === "boolean" ? force : !this.statsOn;
+    if (!this.opts.allowStats) turnOn = false;
     this.statsOn = turnOn;
     this.root.classList.toggle("pl-stats-on", turnOn);
     clearInterval(this.timers.stats);
@@ -2939,6 +2975,13 @@
     get: function (element) {
       var root = element && element.closest ? element.closest("[data-player]") : null;
       return (root && root.__akonPlayer) || null;
+    },
+    // The school's choice for the players inside scope: {speed, stats}, booleans.
+    restrict: function (scope, offer) {
+      var context = scope && scope.contains ? scope : document;
+      players.forEach(function (player) {
+        if (context.contains(player.root)) player.restrict(offer || {});
+      });
     },
     destroy: function (element) {
       var root = element && element.closest ? element.closest("[data-player]") : null;
