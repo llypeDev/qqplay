@@ -8,6 +8,7 @@ from unittest import mock
 from django.conf import settings
 from django.test import TestCase, override_settings
 from django.utils import timezone
+from django.utils.translation import gettext as _
 from rest_framework.test import APIClient
 
 from apps.media.models import Media
@@ -352,7 +353,7 @@ class StuckMediaTests(TestCase):
         delay.assert_not_called()
         item.refresh_from_db()
         self.assertEqual(item.state, Media.State.FAILED)
-        self.assertIn("queued again", item.failure_reason)
+        self.assertEqual(item.failure_reason, _("It did not start after it was queued again: send it again."))
 
     def test_a_refused_requeue_fails_the_item_at_once(self):
         item = self.media()

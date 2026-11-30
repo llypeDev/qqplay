@@ -677,7 +677,7 @@ concluir a aula no WordPress e os testes que não foram feitos) está em
 
    | Campo | | |
    | --- | --- | --- |
-   | `sub` | obrigatório | id do aluno na escola (texto ou número) |
+   | `sub` | obrigatório | pseudônimo estável do aluno: um HMAC do id dele na escola, com um sal guardado na configuração da escola. Nunca o id cru, a chapa, o CPF ou o e-mail; a plataforma guarda e usa o mesmo valor em cada login |
    | `name` | obrigatório | nome mostrado no chat |
    | `exp` | obrigatório | validade; no máximo 24 h à frente (10 min é o bastante) |
    | `picture` | opcional | foto do aluno, só `https`; vira o avatar dele |

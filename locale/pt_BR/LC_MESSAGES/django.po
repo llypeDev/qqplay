@@ -6328,6 +6328,26 @@ msgstr "Uma live da escola é sempre privada."
 msgid "The classes of a live from the school come from the school."
 msgstr "As turmas de uma live da escola vêm da escola."
 
+#: apps/uploader/tasks.py
+msgid "It did not start after it was queued again: send it again."
+msgstr "O processamento não começou depois de reenfileirado: envie de novo."
+
+#: apps/media/models.py
+msgid "queued again at"
+msgstr "reenfileirado em"
+
+#: apps/integrations/models.py
+msgid "requested at"
+msgstr "pedido em"
+
+#: apps/integrations/models.py
+msgid "school rebuild"
+msgstr "reconstrução da escola"
+
+#: apps/integrations/models.py
+msgid "school rebuilds"
+msgstr "reconstruções da escola"
+
 #~ msgid "reaction revision"
 #~ msgstr "revisão das reações"
 

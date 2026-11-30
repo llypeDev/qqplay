@@ -511,3 +511,75 @@ class IsolationTests(SchoolTestCase):
         for ref in refs:
             with self.subTest(external=ref.external_id):
                 self.assertEqual(ref.target.visibility, "private")
+
+
+class ContractErrorTests(SchoolTestCase):
+    """The contract's answers (docs/contrato-escola.md, section 4): every 400 is
+    {code, message, field}; 401, 409 and 413 carry code and message too. The school
+    shows the message, so a bare {"detail"} would leave it with nothing to say."""
+
+    def assertCoded(self, response, status, code, *, field=None):
+        self.assertEqual(response.status_code, status, response.content)
+        body = response.json()
+        self.assertEqual(body["code"], code, body)
+        self.assertTrue(body.get("message"), f"the answer says why: {body}")
+        if field is not None:
+            self.assertEqual(body.get("field"), field, body)
+        return body
+
+    def test_401_without_a_token_names_the_code_and_the_message(self):
+        response = self.client.post("/api/integrations/v1/school/events/", data="{}",
+                                    content_type="application/json")
+        self.assertCoded(response, 401, "unauthorized")
+
+    def test_401_on_a_content_route_names_the_code_and_the_message(self):
+        response = self.client.get("/api/integrations/v1/media/by-ref/media:x/")
+        self.assertCoded(response, 401, "unauthorized")
+
+    def test_400_of_an_event_names_its_field(self):
+        response = self.send("path.upserted", {"id": "t1", "title": "T", "description": "", "type": "f",
+                                               "status": "s", "stages": []}, event_id="nao-e-uuid")
+        self.assertCoded(response, 400, "invalid", field="event_id")
+
+    def test_400_of_a_body_that_is_not_an_object_names_the_body(self):
+        response = self.api("post", "school/events/", raw=b"[1, 2]")
+        self.assertCoded(response, 400, "bad_json", field="body")
+
+    def test_400_of_text_that_cannot_be_stored_names_the_body(self):
+        raw = json.dumps({"contract": 1, "event_id": str(uuid.uuid4()), "title": "\ud800"}).encode()
+        response = self.api("post", "school/events/", raw=raw)
+        self.assertCoded(response, 400, "invalid", field="body")
+
+    def test_400_of_a_content_route_names_its_field(self):
+        response = self.api("post", "media/uploads/", {"external_id": "media:a", "kind": "video", "title": "t",
+                                                       "filename": "a.mp4", "total_size": 0, "chunk_size": MB})
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertTrue(response.json().get("message"), response.json())
+        self.assertIn("field", response.json())
+
+    def test_409_contract_unsupported_names_the_code_and_the_message(self):
+        response = self.send("path.upserted", {"id": "t1", "title": "T", "description": "", "type": "f",
+                                               "status": "s", "stages": []}, )
+        self.assertEqual(response.status_code, 200, response.content)
+        raw = json.dumps({"contract": 2, "event_id": str(uuid.uuid4()), "occurred_at": WHEN,
+                          "type": "path.upserted", "revision": 1, "data": {}}).encode()
+        self.assertCoded(self.api("post", "school/events/", raw=raw), 409, "contract_unsupported")
+
+    def test_409_on_a_content_route_names_the_code_and_the_message(self):
+        self.upload_video("dup")
+        response = self.api("post", "media/uploads/", {
+            "external_id": "media:dup", "kind": "video", "title": "dup", "filename": "dup.mp4",
+            "total_size": 2 * MB, "chunk_size": MB,
+        })
+        self.assertCoded(response, 409, "exists")
+
+    def test_413_of_an_event_names_the_code_and_the_message(self):
+        raw = b'{"contract": 1, "title": "' + b"a" * (1024 * 1024 + 10) + b'"}'
+        self.assertCoded(self.api("post", "school/events/", raw=raw), 413, "too_large")
+
+    def test_413_of_a_content_route_names_the_code_and_the_message(self):
+        response = self.api("post", "media/uploads/", {
+            "external_id": "media:grande", "kind": "video", "title": "g", "filename": "g.mp4",
+            "total_size": 5 * 1024 * 1024 * 1024, "chunk_size": MB,
+        })
+        self.assertCoded(response, 413, "too_large")

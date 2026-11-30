@@ -51,6 +51,12 @@ def _error(message: str, status: int = 400) -> JsonResponse:
     return JsonResponse({"detail": message}, status=status)
 
 
+def _contract_answer(code: str, message: str, status: int) -> JsonResponse:
+    """An error of the contract's routes: code and message, and detail for the callers
+    that read it (docs/contrato-escola.md, section 4)."""
+    return JsonResponse({"code": code, "message": message, "detail": message}, status=status)
+
+
 class BadBody(Exception):
     """A request body that is not a JSON object, or holds what no field may.
     Raised by ``_body``; the views answer it with 400 (see ``server_api``)."""
@@ -137,15 +143,19 @@ def _input_refusal(kwargs: dict, query):
     return None
 
 
-def server_api(view=None, *, refuse_input: bool = True):
+def server_api(view=None, *, refuse_input: bool = True, contract: bool = False):
     """Authenticate the site's server; the view gets the integration.
 
     With refuse_input (the old routes), text in the path and the query that PostgreSQL
     cannot store is refused before any query (_input_refusal). The content routes pass
     False: they answer such text themselves, as 400 (content_api._contained).
+
+    With contract (the contract's routes, docs/contrato-escola.md section 4), every
+    error answer carries code and message (and detail, as before). The old routes keep
+    their answers unchanged.
     """
     if view is None:
-        return lambda inner: server_api(inner, refuse_input=refuse_input)
+        return lambda inner: server_api(inner, refuse_input=refuse_input, contract=contract)
 
 
     @csrf_exempt
@@ -156,6 +166,8 @@ def server_api(view=None, *, refuse_input: bool = True):
         try:
             integration = tokens.verify_api(token)
         except tokens.TokenError as error:
+            if contract:
+                return _contract_answer("unauthorized", str(error), 401)
             return _error(str(error), 401)
         refusal = _input_refusal(kwargs, request.GET) if refuse_input else None
         if refusal is not None:
@@ -167,6 +179,9 @@ def server_api(view=None, *, refuse_input: bool = True):
             answer = {"detail": bad.message, "code": bad.code}
             if bad.field:
                 answer["field"] = bad.field
+            if contract:
+                answer["message"] = bad.message
+                answer.setdefault("field", "body")
             response = JsonResponse(answer, status=400)
         except RequestDataTooBig:  # the body is over what Django reads at once
             response = JsonResponse({"detail": _("The body is too large."), "code": "too_large"}, status=413)

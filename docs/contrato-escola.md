@@ -152,7 +152,7 @@ Enquanto a mídia da lição não está `ready` na plataforma (ou com a integra�
 
 Identidade do aluno no player: a Escola gera, no servidor, um token de pessoa e o entrega ao quadro por `postMessage` (nunca na URL):
 - HS256 com o segredo, `kid` = chave; claims `sub` (um **pseudônimo estável** da pessoa, gerado pela Escola como HMAC do id interno com um sal guardado na configuração da integração; nunca o id cru, CPF, chapa ou e-mail, porque em contas vindas do RM o id é a própria chapa), `name`, `exp` ≤ 10 min, `groups` (para live: `["ev-<id do treinamento>"]`; para aula: `[]`), `moderator: true` só para o facilitador do treinamento e o T&D.
-- Mensagens do quadro (origem = endereço da plataforma; a Escola confere `event.origin` e `event.source`): `qqplay:ready`, `qqplay:token-needed`, `qqplay:progress`, `qqplay:completed`, `qqplay:error`. Elas só atualizam a tela.
+- Mensagens do quadro (origem = endereço da plataforma; a Escola confere `event.origin` e `event.source`): `qqplay:ready`, `qqplay:token-needed`, `qqplay:progress`, `qqplay:completed`, `qqplay:error`. Elas só atualizam a tela. Outras mensagens que o quadro envie (`qqplay:loaded`, `qqplay:signed-in`, `qqplay:status`) não mudam nada na Escola e são ignoradas.
 - Mensagem da Escola para o quadro: `{"type": "qqplay:token", "token": "<JWT>"}`, enviada com `postMessage` tendo como alvo exatamente a origem da plataforma, ao receber `qqplay:ready` e a cada `qqplay:token-needed`.
 
 ## 7. Conclusão da aula e presença

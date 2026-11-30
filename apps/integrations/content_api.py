@@ -144,7 +144,7 @@ def _contained(view):
 
 def _api(view):
     """A content route: the school's token, then the JSON guarantees above."""
-    return server_api(_contained(view), refuse_input=False)
+    return server_api(_contained(view), refuse_input=False, contract=True)
 
 
 # -- values -----------------------------------------------------------------
