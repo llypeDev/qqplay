@@ -428,6 +428,21 @@ class RebuildDurabilityTests(ReviewTestCase):
         self.assertEqual(self.items("course:f"), [])
 
 
+    def test_a_mark_renewed_while_the_rebuild_runs_survives_the_older_rebuild(self):
+        """A newer arrival of the same item re-marks it while an older rebuild runs.
+        The older rebuild must not clear that newer mark: it is owed still."""
+        self.arrive("media:dura")
+
+        def renewed_meanwhile(integration, external_id):
+            SchoolRebuild.objects.filter(integration=integration, external_id=external_id).update(
+                requested_at=timezone.now() + timedelta(minutes=1),
+            )
+
+        with mock.patch("apps.integrations.school_events.rebuild_for_media", side_effect=renewed_meanwhile):
+            self.assertEqual(rebuild_school_playlists(self.integration.pk, "media:dura"), "rebuilt")
+        self.assertTrue(self.mark("media:dura").exists(), "a newer arrival's mark is not cleared by an older rebuild")
+
+
 class RenewedItemTests(ReviewTestCase):
     def test_a_failed_item_renewed_by_a_new_file_starts_a_new_window_in_the_sweep(self):
         from types import SimpleNamespace

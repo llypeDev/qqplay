@@ -1244,6 +1244,27 @@ curl -X POST https://SEU_PORTAL/api/integrations/v1/lives/ \
   -d '{"title": "Revisão", "scheduled_for": "2026-11-20T19:00:00-03:00", "classes": ["3A"]}'
 ```
 
+**O que mudou nesta versão para quem já usa esta API** (as rotas e os formatos de
+sucesso são os mesmos):
+
+- **Corpo inválido vira 400.** Antes, um corpo que não era JSON (ou não era um
+  objeto) era tratado como `{}`, e um `PATCH` com corpo quebrado respondia 200 sem
+  mudar nada. Agora responde `400` com `{"detail": "…", "code": "bad_json"}`. Texto
+  com o caractere NUL, ou um surrogate solto, também é recusado com `400` e
+  `field: "body"`.
+- **Conteúdo de outra escola é invisível.** Se o mesmo dono tem duas integrações e
+  uma delas criou a live ou o vídeo pela API de conteúdo (a escola sincronizando
+  seus cursos), a outra integração não vê esse item: ele some de `lives/` e
+  `videos/`, e `lives/<id>/`, `videos/<id>/progress/` e os demais acessos por
+  id respondem `404`. Conteúdo criado no portal, sem vínculo com escola,
+  continua compartilhado pelas integrações do dono, como antes.
+- **Live da escola não muda pelo caminho antigo.** `PATCH lives/<id>/` com
+  `visibility` diferente de `private`, ou com `classes` diferentes das que a
+  escola enviou, responde `400` com `field`: as turmas e a visibilidade são da escola.
+- **Texto impossível de guardar na URL ou na query.** Caractere NUL (ou sequência que
+  não é UTF-8 válido) no caminho responde `404`; num parâmetro de query, `400` com o
+  nome do parâmetro. Ver a seção de erros da API de conteúdo, abaixo.
+
 </details>
 
 <details>
