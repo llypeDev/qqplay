@@ -597,6 +597,21 @@ Repassado, o vídeo é o que o navegador codificou, a 2,5 Mbps em 720p e a
 transmissão pelo navegador exige o site em HTTPS (ou aberto como localhost); no
 Safari não foi testada. Câmera e tela no mesmo quadro ainda pedem o OBS.
 
+**Transmitir pela Escola.** O facilitador de um treinamento online transmite a
+live pela própria Escola, sem OBS: a página `/embed/live/<id>/transmitir/` abre
+dentro da Escola, com a câmera ou a tela do navegador, e tem o botão de encerrar
+a live. O direito vem da claim `broadcast` do token da Escola, fica na sessão que
+esse token abriu e dura até o `exp` desse token (no máximo 10 minutos). Outra
+sessão da mesma pessoa, como a do espectador em outra aba, não o concede nem o
+retira, e a renovação do token pelo quadro não interrompe o envio. Vale uma transmissão pelo navegador por vez
+no servidor (`LIVE_BROWSER_MAX_STREAMS`): a Escola recebe 409 com `code: "limit"`
+enquanto outra estiver no ar. As transmissões da sala de controle não são
+recusadas por esse limite, mas contam para ele. No celular só a câmera é usada, e
+a transmissão para se a tela apagar. As rotas usam a sessão do quadro no cabeçalho
+`Authorization` e não usam cookie. O contrato está em `docs/contrato-escola.md`
+(seção 6, claim `broadcast`, e seção 6.1; SHA256
+`d5da269001eeb398b313119d614c8d63254cd410f5509f801fb972e9eb31fda6`).
+
 **Em produção.** Libere a porta TCP 1935 para o OBS. Sirva o HLS (porta 8080 do
 serviço `live`, caminho `/hls/`) pelo mesmo proxy HTTPS do site: com o site em
 HTTPS, o navegador bloqueia um HLS em HTTP. O `docker-compose.prod.yml` já faz
@@ -629,6 +644,7 @@ de tempo proporcional à duração.
 | `LIVE_RECONNECT_GRACE_SECONDS` | quanto tempo esperar o OBS voltar antes de encerrar a live |
 | `LIVE_RTMP_INTERNAL_URL` | para onde o portal envia as transmissões pelo navegador (`rtmp://live:1935/live` no Docker) |
 | `LIVE_BROWSER_DIR` | pasta de trabalho das transmissões pelo navegador (`/app/live/browser` no Docker) |
+| `LIVE_BROWSER_MAX_STREAMS` | quantas transmissões pelo navegador podem estar no ar ao mesmo tempo no servidor (padrão 1); a Escola recebe 409 além disso |
 
 </details>
 
@@ -1534,6 +1550,28 @@ do ffmpeg.
 BASE_URL=http://127.0.0.1:8000 \
 E2E_HOST_EMAIL=studio@example.com E2E_VIEWER_EMAIL=ana@example.com \
 E2E_PASSWORD=demo-pass-123 node tools/e2e/live.mjs
+```
+
+</details>
+
+<details>
+<summary><b>Teste de ponta a ponta da transmissão pela Escola</b> · 5 etapas</summary>
+
+<br>
+
+`tools/e2e/transmit.mjs` faz o papel da Escola: abre o quadro de transmissão
+numa página de outra origem, entrega um token com o direito de transmitir e
+verifica no servidor que a live foi ao ar, depois a encerra pelo quadro com
+confirmação e confere que ela encerrou. Antes, um token sem o direito é recusado
+no início. Usa o servidor de ingestão de verdade (veja [Lives](#lives)), o
+ffmpeg e a câmera falsa do Chromium. Precisa de uma integração cuja origem seja
+`E2E_PARENT_ORIGIN` (padrão `http://127.0.0.1:8955`) e de uma live da turma
+`E2E_LIVE_CLASS`, criadas à mão no portal (o endereço, a chave e o segredo da
+integração aparecem na página da integração no portal). A live precisa estar agendada.
+
+```bash
+BASE_URL=http://127.0.0.1:8000 E2E_SCHOOL_KEY=<chave> E2E_SCHOOL_SECRET=<segredo> \
+E2E_LIVE_UID=<uid da live> E2E_LIVE_CLASS=ev-smoke node tools/e2e/transmit.mjs
 ```
 
 </details>
