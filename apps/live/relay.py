@@ -146,6 +146,11 @@ def _startup_sample(folder: Path, preset=relay_probe.HD) -> tuple[deque[bytes], 
                 break
             time.sleep(POLL_SECONDS)
             continue
+        except PermissionError:
+            # Windows refuses to open a chunk the web process is renaming into place
+            # for a moment: wait for it, as for a chunk not yet there.
+            time.sleep(POLL_SECONDS)
+            continue
         except OSError:
             return pending, relay_probe.Verdict(encode, "unreadable")
         pending.append(data)
@@ -180,6 +185,18 @@ def _log_tail(folder: Path) -> str:
     return " / ".join(lines[-3:])[-300:]
 
 
+def _read_chunk(chunk: Path) -> bytes:
+    """The bytes of a chunk. On Windows a chunk the web process is renaming into
+    place cannot be opened for a moment (PermissionError): the read waits for it
+    rather than ending the stream."""
+    for _attempt in range(100):
+        try:
+            return chunk.read_bytes()
+        except PermissionError:
+            time.sleep(POLL_SECONDS)
+    return chunk.read_bytes()
+
+
 def run(folder: Path, target: str, preset=relay_probe.HD) -> int:
     folder = Path(folder)
     ffmpeg = shutil.which("ffmpeg")
@@ -211,7 +228,7 @@ def run(folder: Path, target: str, preset=relay_probe.HD) -> int:
                                     preset=preset),
                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log,
                         )
-                    data = pending.popleft() if pending else chunk.read_bytes()
+                    data = pending.popleft() if pending else _read_chunk(chunk)
                     chunk.unlink(missing_ok=True)
                     try:
                         process.stdin.write(data)

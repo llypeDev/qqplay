@@ -569,3 +569,33 @@ class StartupSampleTests(unittest.TestCase):
             with mock.patch.object(relay.shutil, "which", return_value="ffprobe"):
                 pending, answer = relay._startup_sample(folder, relay_probe.HD)
             self.assertEqual((list(pending), answer), ([], Verdict(ENCODE, "lost-chunk")))
+
+
+class ChunkReadTests(unittest.TestCase):
+    """Windows refuses to open a chunk the web process is renaming into place for a
+    moment: the read waits for it instead of ending the stream."""
+
+    def test_a_chunk_locked_for_a_moment_is_read_when_it_frees(self):
+        folder = Path(tempfile.mkdtemp(prefix="akon-chunk-read-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        chunk = folder / "00000000.chunk"
+        chunk.write_bytes(b"whole")
+        real = Path.read_bytes
+        calls = []
+
+        def locked_twice(path):
+            calls.append(path)
+            if len(calls) <= 2:
+                raise PermissionError(13, "in use")
+            return real(path)
+
+        with mock.patch.object(Path, "read_bytes", locked_twice):
+            self.assertEqual(relay._read_chunk(chunk), b"whole")
+        self.assertEqual(len(calls), 3)
+
+    def test_a_chunk_that_stays_locked_is_still_an_error(self):
+        chunk = Path(tempfile.mkdtemp(prefix="akon-chunk-read-")) / "00000000.chunk"
+        self.addCleanup(shutil.rmtree, chunk.parent, True)
+        with mock.patch.object(Path, "read_bytes", side_effect=PermissionError(13, "in use")):
+            with self.assertRaises(PermissionError):
+                relay._read_chunk(chunk)
