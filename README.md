@@ -976,7 +976,7 @@ integração, também não; e um vídeo sem duração conhecida não é medido.
 
 ### Conector da Escola
 
-A Escola Virtual da Quero-Quero (o outro projeto) é a fonte da verdade: ela
+A Escola (a plataforma de aprendizagem corporativa, o outro projeto) é a fonte da verdade: ela
 cria, altera e apaga trilhas, cursos, lições, mídias e treinamentos, e avisa
 o portal por avisos assinados. O contrato entre os dois está em
 [`docs/contrato-escola.md`](docs/contrato-escola.md) (versão 1); aqui fica

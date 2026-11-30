@@ -1,6 +1,6 @@
 # Contrato de integração: Escola ↔ plataforma de vídeo (versão 1)
 
-Este documento é a única ligação entre a **Escola QQ** (repositório `rh/escola-qq`) e a **plataforma de vídeo** (QQplay, repositório `llypeDev/qqplay`). Cada projeto implementa só o seu lado. Mudança que quebre o que está aqui exige `contrato: 2`; acréscimo opcional não exige.
+Este documento é a única ligação entre a **Escola** (plataforma de aprendizagem) e a **plataforma de vídeo** (QQplay). Cada projeto implementa só o seu lado. Mudança que quebre o que está aqui exige `contrato: 2`; acréscimo opcional não exige.
 
 ## 1. Princípios
 
