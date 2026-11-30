@@ -5,9 +5,16 @@ playlists and segments, the poster, the storyboard, a subtitle file) answered
 to anyone who had the URL, because ``/media/`` never asked the database. Each
 test here pins one of the ways that could still be reached.
 """
+import importlib
+import io
+import logging
 import shutil
+import sys
+import types
 import uuid
+from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 from urllib.parse import urljoin
 
@@ -20,6 +27,8 @@ from . import signing
 from .models import Media, Subtitle
 
 CLIP = bytes(range(256)) * 4
+#: gunicorn's default access log format.
+GUNICORN_ACCESS_FORMAT = '%(h)s %(l)s %(u)s %(t)s "%(r)s" %(s)s %(b)s "%(f)s" "%(a)s"'
 SEGMENT = b"\x47" * 188 * 3
 
 
@@ -432,3 +441,81 @@ class ShortNameTests(SignedMediaTestCase):
         self.assertEqual(self.client.get("/media/media/2026/11/ghostitem/clip.mp4").status_code, 200)
         token = signing.token_for(self.private.uid)
         self.assertEqual(self.client.get(f"/media/s/{token}/{self.folder(self.private)}/clip.mp4").status_code, 200)
+
+
+def _gunicorn_logger():
+    """gunicorn's logger, for these tests. gunicorn's utilities import modules
+    that only Unix has (fcntl, pwd, grp, resource): where they are missing, as on
+    Windows, a stand-in is put in for the import. The logger does not call them
+    here, so the stand-ins are never used."""
+    for name in ("fcntl", "pwd", "grp", "resource"):
+        if name not in sys.modules:
+            try:
+                importlib.import_module(name)
+            except ImportError:
+                sys.modules[name] = types.ModuleType(name)
+    from config.gunicorn_log import Logger
+
+    return Logger
+
+
+class TokenLogTests(TestCase):
+    """A signed link's token opens its file for as long as it lasts, so no
+    log keeps it: not the server's access log, nor the messages of the 404s."""
+
+    def setUp(self):
+        self.uid = "abcd1234efgh"
+        self.token = signing.token_for(self.uid)
+        self.path = f"/media/s/{self.token}/media/2026/11/{self.uid}/clip.mp4"
+
+    def test_the_redaction_takes_the_token_and_nothing_else(self):
+        from config.logredact import redact
+
+        self.assertEqual(
+            redact(f"GET {self.path} HTTP/1.1"),
+            f"GET /media/s/[redigido]/media/2026/11/{self.uid}/clip.mp4 HTTP/1.1",
+        )
+        self.assertEqual(redact("Not Found: /studio/videos/abc/"), "Not Found: /studio/videos/abc/")
+
+    def test_the_access_log_keeps_the_token_out(self):
+        Logger = _gunicorn_logger()
+
+        class Keep(logging.Handler):
+            def __init__(self):
+                super().__init__()
+                self.lines = []
+
+            def emit(self, record):
+                self.lines.append(record.getMessage())
+
+        keep = Keep()
+        access = logging.getLogger(f"test.gunicorn.access.{self.uid}")
+        access.addHandler(keep)
+        access.setLevel(logging.INFO)
+        self.addCleanup(access.removeHandler, keep)
+        logger = Logger.__new__(Logger)  # what gunicorn builds from its settings; only what access() reads
+        logger.cfg = SimpleNamespace(
+            accesslog="-", logconfig=None, logconfig_dict=None, logconfig_json=None, syslog=False,
+            disable_redirect_access_to_syslog=False, access_log_format=GUNICORN_ACCESS_FORMAT,
+        )
+        logger.access_log = access
+        environ = {
+            "REQUEST_METHOD": "GET", "RAW_URI": self.path, "PATH_INFO": self.path, "QUERY_STRING": "",
+            "SERVER_PROTOCOL": "HTTP/1.1", "REMOTE_ADDR": "203.0.113.7",
+            "HTTP_REFERER": f"https://escola.example.com/aula?video={self.path}", "HTTP_USER_AGENT": "teste",
+        }
+        logger.access(SimpleNamespace(status="200 OK", sent=10, headers=[]), [], environ, timedelta(milliseconds=3))
+        text = "\n".join(keep.lines)
+        self.assertIn(f"/media/s/[redigido]/media/2026/11/{self.uid}/clip.mp4", text)
+        self.assertNotIn(self.token, text)
+
+    def test_the_console_keeps_the_token_out_of_a_refused_link(self):
+        consoles = [handler for handler in logging.getLogger().handlers if isinstance(handler, logging.StreamHandler)]
+        self.assertEqual(len(consoles), 1)
+        stream = io.StringIO()
+        self.addCleanup(consoles[0].setStream, consoles[0].setStream(stream))
+        response = self.client.get(self.path)  # the token is not this item's: refused
+        self.assertEqual(response.status_code, 404)
+        logged = stream.getvalue()
+        self.assertIn("Not Found: /media/s/[redigido]/", logged)
+        self.assertNotIn(self.token, logged)

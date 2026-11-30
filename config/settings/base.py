@@ -380,8 +380,12 @@ LOGGING = {
     "formatters": {
         "standard": {"format": "{asctime} {levelname:8} {name}: {message}", "style": "{"},
     },
+    # The tokens of signed media links never reach the console (config/logredact.py).
+    "filters": {
+        "tokens": {"()": "config.logredact.TokenRedactionFilter"},
+    },
     "handlers": {
-        "console": {"class": "logging.StreamHandler", "formatter": "standard"},
+        "console": {"class": "logging.StreamHandler", "formatter": "standard", "filters": ["tokens"]},
     },
     "root": {"handlers": ["console"], "level": env("LOG_LEVEL", "INFO")},
 }
