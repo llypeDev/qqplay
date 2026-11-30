@@ -670,7 +670,8 @@ def _people_lines(media) -> list[dict]:
                 "best": row, "lessons": 0, "first_seen": row.first_seen, "last_seen": row.last_seen,
                 "completed_at": None,
             }
-        found["lessons"] += 1
+        if row.context:  # a visit outside any lesson is not one of the lessons
+            found["lessons"] += 1
         found["first_seen"] = min(found["first_seen"], row.first_seen)
         found["last_seen"] = max(found["last_seen"], row.last_seen)
         if row.completed_at and (found["completed_at"] is None or row.completed_at < found["completed_at"]):

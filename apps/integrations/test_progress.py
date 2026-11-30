@@ -717,7 +717,9 @@ class StudioTests(ProgressTestCase):
         self.assertIn("Escola Virtual", html)
         self.assertIn("?format=csv", html)
 
-    def test_a_person_in_two_lessons_is_one_line_with_the_best_of_them(self):
+    def test_a_person_is_one_line_with_the_best_of_their_records(self):
+        # Ana watched it outside any lesson (setUp) and in one lesson: one line, the
+        # best record, one lesson counted (the visit outside a lesson is not one).
         lesson = "aula.Ab3dEf-_0123456789xyzQ"
         for moment in range(0, 30, 10):
             progress.report(self.ana, self.media, moment, moment + 10, moment + 10,
@@ -727,7 +729,7 @@ class StudioTests(ProgressTestCase):
         self.assertEqual((page.context["people"], page.context["completed"]), (2, 1))
         self.assertEqual([(row["name"], row["lessons"], row["percent"], bool(row["completed_at"]))
                           for row in page.context["rows"]],
-                         [("Ana Lima", 2, 95.0, True), ("Rui Souza", 1, 30.0, False)])
+                         [("Ana Lima", 1, 95.0, True), ("Rui Souza", 0, 30.0, False)])
 
     def test_the_spreadsheet_has_a_line_per_lesson(self):
         lesson = "aula.Ab3dEf-_0123456789xyzQ"
@@ -1607,3 +1609,18 @@ class PostgresConcurrencyTests(TransactionTestCase):
         # paid what the clock allows after it: 1.5 s of slack. Read in parallel,
         # both would be paid 30 s (60 in all).
         self.assertLessEqual(total, 30 + progress.SLACK + 0.01, f"credited {total}, {credited}")
+
+
+class LessonCountTests(ProgressTestCase):
+    """The studio counts the lessons a person watched the video in: a visit
+    outside any lesson is not one of them."""
+
+    def test_a_visit_outside_a_lesson_is_not_counted_as_a_lesson(self):
+        from . import views
+
+        _session, ana = self.person()
+        progress.report(ana, self.media, 0, 10, 10, now=self.at(10))  # outside any lesson
+        progress.report(ana, self.media, 0, 10, 10, now=self.at(100), context=LessonTests.LESSON_A)
+        rows = views._people_lines(self.media)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["lessons"], 1)
