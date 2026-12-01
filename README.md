@@ -601,14 +601,19 @@ Safari não foi testada. Câmera e tela no mesmo quadro ainda pedem o OBS.
 live pela própria Escola, sem OBS: a página `/embed/live/<id>/transmitir/` abre
 dentro da Escola, com a câmera ou a tela do navegador, e tem o botão de encerrar
 a live. O direito vem da claim `broadcast` do token da Escola, fica na sessão que
-esse token abriu e dura até o `exp` desse token (no máximo 10 minutos). Outra
-sessão da mesma pessoa, como a do espectador em outra aba, não o concede nem o
-retira, e a renovação do token pelo quadro não interrompe o envio. Vale uma transmissão pelo navegador por vez
-no servidor (`LIVE_BROWSER_MAX_STREAMS`): a Escola recebe 409 com `code: "limit"`
-enquanto outra estiver no ar. As transmissões da sala de controle não são
-recusadas por esse limite, mas contam para ele. No celular só a câmera é usada, e
-a transmissão para se a tela apagar. As rotas usam a sessão do quadro no cabeçalho
-`Authorization` e não usam cookie. O contrato está em `docs/contrato-escola.md`
+esse token abriu e dura até o `exp` desse token (no máximo 10 minutos, com 2 de
+folga para o relógio, como no contrato). Outra sessão da mesma pessoa, como a do
+espectador em outra aba, não o concede nem o retira, e a renovação do token pelo
+quadro não interrompe o envio. Vale uma transmissão pelo navegador por vez no
+servidor (`LIVE_BROWSER_MAX_STREAMS`): a Escola recebe 409 com `code: "limit"`
+enquanto outra estiver no ar, e um relay que morreu não conta para esse limite.
+As transmissões da sala de controle não são recusadas por esse limite, mas contam
+para ele. Sem ffmpeg no servidor, o início responde 503. No celular, a captura de
+tela depende do navegador: onde ele não a oferece, só a câmera é usada, e a
+transmissão para se a tela apagar. As rotas usam a sessão do quadro no cabeçalho
+`Authorization` e não usam cookie. A chave de transmissão do encoder não aparece
+em logs nem em status: o redator de logs também a retira de qualquer endereço
+RTMP. O contrato está em `docs/contrato-escola.md`
 (seção 6, claim `broadcast`, e seção 6.1; SHA256
 `d5da269001eeb398b313119d614c8d63254cd410f5509f801fb972e9eb31fda6`).
 
@@ -1555,7 +1560,7 @@ E2E_PASSWORD=demo-pass-123 node tools/e2e/live.mjs
 </details>
 
 <details>
-<summary><b>Teste de ponta a ponta da transmissão pela Escola</b> · 5 etapas</summary>
+<summary><b>Teste de ponta a ponta da transmissão pela Escola</b> · 6 etapas</summary>
 
 <br>
 
