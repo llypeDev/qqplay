@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from dataclasses import replace
@@ -704,3 +705,73 @@ class StartErrorTests(unittest.TestCase):
         self.assertNotIn("SEGREDO", str(caught.exception))
         self.assertIsNone(caught.exception.__cause__)
         self.assertTrue(caught.exception.__suppress_context__)
+
+
+class HeartbeatTests(unittest.TestCase):
+    """A relay that takes a chunk every 14 seconds is alive all the while, and its
+    status never grows older than the folga. The real ratios, scaled down: the
+    folga of 60 s is 3 s here, the 14 s pace is 0.7 s, the 10 s heartbeat is 0.5 s."""
+
+    class Pipe:
+        def write(self, data):
+            pass
+
+        def flush(self):
+            pass
+
+        def close(self):
+            pass
+
+    class Err:
+        def readline(self, *args):
+            return b""
+
+    class Proc:
+        def __init__(self):
+            self.stdin = HeartbeatTests.Pipe()
+            self.stderr = HeartbeatTests.Err()
+            self.pid = 1
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    def test_a_live_relay_never_looks_dead_at_a_slow_pace(self):
+        folder = Path(tempfile.mkdtemp(prefix="akon-heartbeat-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        pace, count = 0.7, 8
+
+        def feed():
+            for seq in range(count):
+                time.sleep(pace)
+                part = folder / f"{seq:08d}.part"
+                part.write_bytes(b"x" * 1000)
+                part.replace(folder / f"{seq:08d}.chunk")
+
+        def which(name):
+            return "ffmpeg" if name == "ffmpeg" else None
+
+        worst, dead_while_running = 0.0, []
+        with mock.patch.object(relay, "STALE_SECONDS", 3.0), mock.patch.object(relay, "HEARTBEAT_SECONDS", 0.5), \
+                mock.patch.object(relay, "IDLE_SECONDS", 1.5), mock.patch.object(relay, "FIRST_CHUNK_SECONDS", 3.0), \
+                mock.patch.object(relay.shutil, "which", side_effect=which), \
+                mock.patch.object(relay.subprocess, "Popen", return_value=self.Proc()):
+            runner = threading.Thread(target=relay.run, args=(folder, "rtmp://x/live/K"), daemon=True)
+            runner.start()
+            threading.Thread(target=feed, daemon=True).start()
+            while runner.is_alive():
+                status = relay.read_status(folder)
+                if status.get("state") == "running" and status.get("at"):
+                    age = time.time() - status["at"]
+                    worst = max(worst, age)
+                    if not relay.is_alive(status):
+                        dead_while_running.append(round(age, 2))
+                time.sleep(0.02)
+            runner.join(5)
+        self.assertEqual(dead_while_running, [], "a live relay was taken for dead")
+        self.assertLess(worst, 3.0, "the status grew older than the folga")

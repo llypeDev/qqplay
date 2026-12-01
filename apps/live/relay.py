@@ -37,9 +37,13 @@ from . import relay_probe
 #: and ffmpeg prints that address in its log and its errors: whatever is written down
 #: from here (a log, a status, an exception) goes through ``redact`` first.
 RTMP_ADDRESS = re.compile(r"""rtmps?://[^\s"'<>]+""")
-#: A relay writes its status every few chunks while it lives, so a status older than
-#: this belongs to a relay that is gone (after a reboot, a crash, a kill).
+#: A status older than this belongs to a relay that is gone (after a reboot, a
+#: crash, a kill): a live relay writes at least every HEARTBEAT_SECONDS.
 STALE_SECONDS = 60
+#: The status is written at least this often while the relay lives, whatever the
+#: pace of the chunks (a browser on a poor uplink may post one every 14 seconds,
+#: and a relay that takes them is alive). Every few chunks is not enough for that.
+HEARTBEAT_SECONDS = 10
 POLL_SECONDS = 0.05
 #: Waiting for the first chunk after the session was opened.
 FIRST_CHUNK_SECONDS = 30
@@ -269,7 +273,7 @@ def run(folder: Path, target: str, preset=relay_probe.HD) -> int:
         pending = deque()
         video = why = ""
         expected = 0
-        progress = time.monotonic()
+        progress = beat = time.monotonic()  # beat: when the status was last written
         gap_since = None
         reason = "stopped"
         try:
@@ -302,8 +306,9 @@ def run(folder: Path, target: str, preset=relay_probe.HD) -> int:
                     expected += 1
                     progress = time.monotonic()
                     gap_since = None
-                    if expected % 5 == 1:
+                    if expected % 5 == 1 or progress - beat >= HEARTBEAT_SECONDS:
                         write_status(folder, "running", pid=os.getpid(), fed=expected, video=video, why=why)
+                        beat = time.monotonic()
                     continue
                 if process is not None and process.poll() is not None:
                     reason = "failed"
@@ -320,6 +325,10 @@ def run(folder: Path, target: str, preset=relay_probe.HD) -> int:
                 if time.monotonic() - progress > limit:
                     reason = "idle"
                     break
+                # Waiting for the next chunk is still living: the status says so.
+                if time.monotonic() - beat >= HEARTBEAT_SECONDS:
+                    write_status(folder, "running", pid=os.getpid(), fed=expected, video=video, why=why)
+                    beat = time.monotonic()
                 time.sleep(POLL_SECONDS)
         finally:
             if process is not None:
