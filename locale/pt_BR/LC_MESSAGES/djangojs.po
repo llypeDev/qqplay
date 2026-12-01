@@ -980,3 +980,7 @@ msgstr ""
 msgid "Waiting for your school to sign you in."
 msgstr "Aguardando a sua escola identificar você."
 
+
+#: static/js/player.js
+msgid "You have not watched up to there yet."
+msgstr "Você ainda não assistiu até aqui."

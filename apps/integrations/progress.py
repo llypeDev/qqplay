@@ -277,6 +277,15 @@ def find(identity: ExternalIdentity, media: Media, context: str = "") -> VideoPr
     return VideoProgress.objects.filter(identity=identity, media=media, context=context).first()
 
 
+def reached(row: VideoProgress | None) -> float:
+    """The furthest point of the video the person has played in this lesson: the
+    end of the furthest stretch they watched (0 for nobody). A player whose school
+    keeps people from passing it (the claim's "seek") lets them go up to here."""
+    if row is None or not row.ranges:
+        return 0.0
+    return round(max(float(end) for _start, end in row.ranges), 1)
+
+
 def as_data(row: VideoProgress | None, media: Media) -> dict:
     """A record as the frame and the API give it; an empty one for nobody."""
     duration = float((row.duration if row else 0) or media.duration_seconds or 0)

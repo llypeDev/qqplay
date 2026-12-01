@@ -615,7 +615,7 @@ transmissão para se a tela apagar. As rotas usam a sessão do quadro no cabeça
 em logs nem em status: o redator de logs também a retira de qualquer endereço
 RTMP. O contrato está em `docs/contrato-escola.md`
 (seção 6, claim `broadcast`, e seção 6.1; SHA256
-`d5da269001eeb398b313119d614c8d63254cd410f5509f801fb972e9eb31fda6`).
+`1c1ec038e65e86adec69845281b8741361eea0de11d46671b368b0cee2636989`).
 
 **Em produção.** Libere a porta TCP 1935 para o OBS. Sirva o HLS (porta 8080 do
 serviço `live`, caminho `/hls/`) pelo mesmo proxy HTTPS do site: com o site em
@@ -788,9 +788,12 @@ presença das lives continua separada: uma live não vira "vídeo concluído".
 90% da duração**. O limiar fica em um lugar só (`COMPLETE_PERCENT`, em
 `apps/integrations/progress.py`).
 
-- **Pular não conta.** Só vale o tempo realmente reproduzido. Os trechos
-  tocados são guardados como uma união de intervalos: rever o mesmo minuto
-  conta uma vez, e arrastar a barra até o fim não soma nada.
+- **O que conta é o que o aviso declara, no ritmo permitido.** Os trechos são
+  guardados como uma união de intervalos: rever o mesmo minuto conta uma vez.
+  O servidor não vê a reprodução. Um aviso que declara um trecho ainda não
+  visto o credita, limitado ao ritmo (abaixo): arrastar a barra até o fim não
+  soma o vídeo inteiro, mas um aviso pode declarar um trecho à frente do que foi
+  visto, contando só o tempo que o ritmo permite.
 - **O servidor não confia no navegador.** Enquanto toca, o player do quadro
   avisa o portal a cada 10 s (e ao pausar, pular, terminar ou sair da página)
   com a posição e o trecho tocado desde o aviso anterior. O que o portal
@@ -923,7 +926,7 @@ progresso e a sua conclusão. O token de **aula** (`scope` de pessoa, não de
 API) traz a claim `ctx` (opcional, ver `docs/contrato-escola.md`, seção 6), e a
 sessão que o quadro abre guarda essa aula: cada aviso do player é contado na
 aula dele. Um token de treinamento, ou sem `ctx`, conta na aula vazia. Para
-saber a conclusão de uma aula, a escola consulta com o `ctx` dessa aula. A mesma claim de pessoa traz `player` (opcional, objeto com as chaves `speed`, `stats`, `captions`, `quality`, `pip` e `fullscreen`, cada uma `true` ou `false`, em aulas e treinamentos). A escola manda `false` no que quer tirar do player: o menu de velocidade e as teclas `<` e `>` (na live a velocidade nunca muda), o painel "estatísticas para nerds", as legendas (botão, item e a tecla `c`), o item de qualidade (a automática segue), o picture-in-picture e a tela cheia (botão, tecla `f`, duplo clique e duplo toque). Ausente, a opção fica liberada; outra chave ou valor não booleano recusa o token com 401. A escolha não vem do endereço da página: a troca de sessão a devolve em `player`, assim como `GET /embed/api/media/<id>/` e o estado da live (`/embed/api/live/<id>/state/`), sempre com as seis chaves.
+saber a conclusão de uma aula, a escola consulta com o `ctx` dessa aula. A mesma claim de pessoa traz `player` (opcional, objeto com as chaves `speed`, `stats`, `captions`, `quality`, `pip`, `fullscreen` e `seek`, cada uma `true` ou `false`, em aulas e treinamentos). A escola manda `false` no que quer tirar do player: o menu de velocidade e as teclas `<` e `>` (na live a velocidade nunca muda), o painel "estatísticas para nerds", as legendas (botão, item e a tecla `c`), o item de qualidade (a automática segue), o picture-in-picture e a tela cheia (botão, tecla `f`, duplo clique e duplo toque) e o avanço (`seek`): com `false`, a pessoa pode voltar e rever a aula, mas o player não o deixa avançar além do ponto mais distante que o servidor registrou para ela nesta aula. Esse ponto (`reached`, em `GET` e `POST` de `/embed/api/media/<id>/progress/`) é o fim do trecho mais distante registrado; o player o faz crescer com a reprodução contínua. O servidor não vê a reprodução, então o ponto não garante que cada trecho antes dele foi visto, só que o tempo creditado não andou mais rápido que 2× o relógio. Vale para a barra, as teclas, o console e o `fastSeek`. Na live não se aplica. Ausente, a opção fica liberada; outra chave ou valor não booleano recusa o token com 401. A escolha não vem do endereço da página: a troca de sessão a devolve em `player`, assim como `GET /embed/api/media/<id>/` e o estado da live (`/embed/api/live/<id>/state/`), sempre com as sete chaves. O smoke do avanço é `tools/e2e/player-seek.mjs`.
 
 ```bash
 curl "https://SEU_PORTAL/api/integrations/v1/videos/ID_DO_VIDEO/progress/?student=123" \

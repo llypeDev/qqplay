@@ -26,6 +26,12 @@
  * Speed never changes in a live. The server gives the choice; a session that
  * arrives later calls AkonPlayer.restrict(scope, {...}), which only takes off.
  *
+ * data-seek="0" (the claim's "seek") keeps a person from passing the furthest
+ * point they have played in this lesson: data-reached gives it (the server's
+ * count, see AkonPlayer.reached for later answers). They may go back and watch
+ * again. Every way of seeking ends in video.currentTime, so the check is made
+ * when it is set (see enforceReach). Nothing to pass in a live.
+ *
  * Live streams (data-live="1", or detected from the playlist) get a seek bar
  * over the window the server keeps, a LIVE button that jumps to the newest
  * moment, and reconnect by themselves when the stream drops for a while.
@@ -364,6 +370,9 @@
       allowQuality: d.quality !== "0",
       allowPip: d.pip !== "0",
       allowFullscreen: d.fullscreen !== "0",
+      // "0" keeps the person from passing the furthest point they played (see the header).
+      allowSeek: d.seek !== "0",
+      reached: Math.max(0, number(d.reached, 0)),
       brandUrl: d.brandUrl || "",
       brandLabel: d.brandLabel || "",
       visualizer: flag(d.visualizer),
@@ -400,6 +409,11 @@
     this.targetDuration = 0;
     root.__akonPlayer = this;
     this.opts = readOptions(root, this.video);
+    // The furthest point played in this lesson: the server's count, then what plays (see reach).
+    this.reached = this.opts.reached;
+    // Always in the page, so a screen reader announces what is written in it.
+    this.seekNote = h("div", "pl-seek-note", { role: "status", "aria-live": "polite" });
+    root.appendChild(this.seekNote);
     if (!this.opts.allowPip) this.video.disablePictureInPicture = true;
     this.mount();
   }
@@ -1116,6 +1130,7 @@
       self.loop();
     });
     on(video, "pause", function () {
+      self.reach(true);
       self.updatePlayState();
       self.setWaiting(false);
       self.showControls();
@@ -1132,6 +1147,7 @@
     on(video, "seeking", function () {
       resumeBuffering();
       self.setWaiting(true);
+      self.enforceReach();
     });
     ["seeked", "canplay", "canplaythrough", "loadeddata"].forEach(function (type) {
       on(video, type, function () {
@@ -1141,6 +1157,7 @@
     on(video, "timeupdate", function () {
       self.renderTime();
       self.maybeSaveResume();
+      self.reach();
     });
     on(video, "progress", function () {
       self.renderBuffered();
@@ -1174,6 +1191,7 @@
       save("rate", video.playbackRate);
     });
     on(video, "ended", function () {
+      self.reach(true);
       root.classList.add("pl-ended");
       self.updatePlayState();
       self.showControls();
@@ -1534,12 +1552,65 @@
     this.flash(rate + "×", "speed");
   };
 
+  // ------------------------------------------------------------------ reach
+
+  // A seek that lands this close past the furthest point is taken as rounding.
+  var SEEK_MARGIN = 0.05;
+
+  /* The furthest point played in this lesson grows only while something plays
+     without a seek: a jump is never played, so it never moves the point. A seek
+     can therefore go back, or to the point itself, never past it. */
+  // At a pause or the end (`final`) the point is taken as it is then: timeupdate may be a
+  // quarter of a second behind the play head.
+  Player.prototype.reach = function (final) {
+    var video = this.video;
+    if (this.live || video.seeking) return;
+    if (!final && (video.paused || video.ended)) return;
+    if (video.currentTime > this.reached) this.reached = video.currentTime;
+  };
+
+  /* With the school's "seek" off, a seek past the point reached goes back to it. Every
+     way of seeking ends in video.currentTime (the bar, the keys, the console, fastSeek),
+     so the check runs when the seek starts, for all of them alike. Nothing to pass in a
+     live: there is no DVR to hold anyone to here. */
+  Player.prototype.enforceReach = function () {
+    if (this.live || this.opts.allowSeek) return;
+    var video = this.video;
+    if (video.currentTime <= this.reached + SEEK_MARGIN) return;
+    try {
+      video.currentTime = this.reached;
+    } catch (e) {
+      return;
+    }
+    this.refuseSeek();
+  };
+
+  // The notice for a refused seek: a live region, so a screen reader says it too.
+  Player.prototype.refuseSeek = function () {
+    var self = this;
+    if (!this.seekNote) return;
+    this.seekNote.textContent = gettext("You have not watched up to there yet.");
+    this.root.classList.add("pl-seek-refused");
+    window.clearTimeout(this.timers.seekNote);
+    this.timers.seekNote = window.setTimeout(function () {
+      self.seekNote.textContent = "";
+      self.root.classList.remove("pl-seek-refused");
+    }, 3000);
+  };
+
+  // What the server counts as played in this lesson (GET and POST of the progress): it
+  // only raises the point, and what plays raises it too.
+  Player.prototype.noteServerReached = function (seconds) {
+    var t = number(seconds, 0);
+    if (t > this.reached) this.reached = t;
+  };
+
   // The school's choice for this frame (see the header). It only takes things
   // off: a choice made for the frame holds until the page is loaded again, so
   // a later answer without it (a session that ended) cannot give them back.
   var OFFER_KEYS = {
     speed: "allowSpeed", stats: "allowStats", captions: "allowCaptions",
-    quality: "allowQuality", pip: "allowPip", fullscreen: "allowFullscreen",
+    quality: "allowQuality", pip: "allowPip", fullscreen: "allowFullscreen", seek: "allowSeek",
   };
 
   Player.prototype.restrict = function (offer) {
@@ -1559,6 +1630,7 @@
       this.renderMenu("main");
     }
     this.syncGear();
+    this.enforceReach();
   };
 
   Player.prototype.stepRate = function (direction) {
@@ -3049,6 +3121,14 @@
       var context = scope && scope.contains ? scope : document;
       players.forEach(function (player) {
         if (context.contains(player.root)) player.restrict(offer || {});
+      });
+    },
+    // What the server counts as played in this lesson, for the players inside scope
+    // (the progress answers, see embed-progress.js): it only raises the point.
+    reached: function (scope, seconds) {
+      var context = scope && scope.contains ? scope : document;
+      players.forEach(function (player) {
+        if (context.contains(player.root)) player.noteServerReached(seconds);
       });
     },
     destroy: function (element) {

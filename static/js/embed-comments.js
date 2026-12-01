@@ -124,7 +124,13 @@
 
   // What the person signed in watches, told to the portal while it plays.
   var watched = window.QQplayProgress && root.hasAttribute("data-progress-url")
-    ? window.QQplayProgress.boot({ root: root, headers: headers, onResponse: checkSession, tell: tellHost })
+    ? window.QQplayProgress.boot({
+      root: root, headers: headers, onResponse: checkSession, tell: tellHost,
+      // What the person has played in this lesson: the player keeps the seeks to it (claim "seek").
+      onState: function (state) {
+        if (window.AkonPlayer && typeof state.reached === "number") window.AkonPlayer.reached(root, state.reached);
+      },
+    })
     : null;
 
   // ---------------------------------------------------------------- player
@@ -139,7 +145,7 @@
     box.setAttribute("data-embed", "1");
     box.setAttribute("data-kind", info.kind || "video");
     // The school's choice for its player, from the server (apps.integrations).
-    ["speed", "stats", "captions", "quality", "pip", "fullscreen"].forEach(function (name) {
+    ["speed", "stats", "captions", "quality", "pip", "fullscreen", "seek"].forEach(function (name) {
       if (info.player && info.player[name] === false) box.setAttribute("data-" + name, "0");
     });
     if (info.hls) box.setAttribute("data-hls", info.hls);

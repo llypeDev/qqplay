@@ -1628,3 +1628,25 @@
     border: 1px solid ButtonText;
   }
 }
+
+/* The notice for a seek the school does not allow (player.js, refuseSeek): quiet,
+   and it lets the clicks through. Still in the page when empty, for the screen reader. */
+.player .pl-seek-note {
+  position: absolute;
+  left: 50%;
+  bottom: 64px;
+  transform: translateX(-50%);
+  max-width: 80%;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: rgba(5, 7, 12, 0.82);
+  color: #e8eef6;
+  font: 500 13px/1.3 "Inter", sans-serif;
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+.player.pl-seek-refused .pl-seek-note {
+  opacity: 1;
+}

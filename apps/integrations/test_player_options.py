@@ -9,7 +9,7 @@ from . import sessions, tokens
 from .test_progress import ProgressTestCase
 from .tests import IntegrationTestCase
 
-KEYS = ("speed", "stats", "captions", "quality", "pip", "fullscreen")
+KEYS = ("speed", "stats", "captions", "quality", "pip", "fullscreen", "seek")
 
 
 def offer(**off):
@@ -55,7 +55,7 @@ class ClaimTests(IntegrationTestCase):
 class SessionOptionsTests(ProgressTestCase):
     def test_the_session_keeps_the_options_and_the_frame_is_told_them(self):
         claim = {"speed": False, "stats": False, "captions": False, "quality": False, "pip": False,
-                 "fullscreen": False}
+                 "fullscreen": False, "seek": False}
         response = self.sign_in(player=claim)
         self.assertEqual(response.status_code, 200, response.content)
         body = response.json()
@@ -100,3 +100,47 @@ class LiveOptionsTests(IntegrationTestCase):
         self.assertEqual(state["player"], offer(speed=False, pip=False))
         # Outside a school's session there is nothing to switch off.
         self.assertEqual(self.client.get(url).json()["player"], FULL)
+
+
+class SeekTests(ProgressTestCase):
+    """The claim's ``seek``: with false, a person may go back and watch again, but
+    not pass the furthest point they played in this lesson. The player keeps that
+    limit; the server says where the point is (GET progress, "reached") and what
+    the school chose (the session, the video's info, the live's state)."""
+
+    def test_seek_is_read_and_absent_means_allowed(self):
+        self.assertTrue(tokens.verify(self.token()).player["seek"])
+        self.assertTrue(tokens.verify(self.token(player={"speed": False})).player["seek"])
+        self.assertFalse(tokens.verify(self.token(player={"seek": False})).player["seek"])
+
+    def test_a_seek_that_is_not_a_boolean_is_a_401_at_sign_in(self):
+        for claim in ({"seek": "no"}, {"seek": 0}, {"seek": None}):
+            with self.subTest(claim=claim):
+                response = self.sign_in(player=claim)
+                self.assertEqual(response.status_code, 401)
+                self.assertEqual(response.json()["code"], "token")
+
+    def test_the_session_the_video_and_the_live_say_seek(self):
+        body = self.sign_in(player={"seek": False}).json()
+        self.assertIs(body["player"]["seek"], False)
+        headers = {"Authorization": f"Bearer {body['session']}"}
+        info = self.client.get(reverse("integrations:media_info", args=[self.media.uid]), headers=headers).json()
+        self.assertIs(info["player"]["seek"], False)
+        state = self.client.get(reverse("integrations:live_state", args=[self.live.uid]), headers=headers).json()
+        self.assertIs(state["player"]["seek"], False)
+        self.assertIs(self.sign_in().json()["player"]["seek"], True)
+
+    def test_the_progress_says_how_far_the_person_played_in_this_lesson(self):
+        from .models import VideoProgress
+
+        lesson = "aula.Ab3dEf-_0123456789xyzQ"
+        session, ana = self.person(player={"seek": False}, ctx=lesson)
+        url = reverse("integrations:media_progress", args=[self.media.uid])
+        headers = {"Authorization": f"Bearer {session}"}
+        self.assertEqual(self.client.get(url, headers=headers).json()["reached"], 0.0)
+        VideoProgress.objects.create(identity=ana, media=self.media, context=lesson,
+                                     ranges=[[0, 5], [10, 20]], seconds=15, position=20, duration=100)
+        # Another lesson's progress, and the video itself, are not this lesson's.
+        VideoProgress.objects.create(identity=ana, media=self.media, context="", ranges=[[0, 90]],
+                                     seconds=90, position=90, duration=100)
+        self.assertEqual(self.client.get(url, headers=headers).json()["reached"], 20.0)
