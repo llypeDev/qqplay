@@ -6467,3 +6467,15 @@ msgstr "Esta live já foi encerrada."
 #: templates/live/transmit.html apps/live/views.py
 msgid "On air."
 msgstr "No ar."
+
+#: apps/live/views.py templates/live/transmit.html
+msgid "We could not start the stream now. Try again in a few minutes."
+msgstr "Não foi possível iniciar a transmissão agora; tente em alguns minutos."
+
+#: apps/live/views.py templates/live/transmit.html
+msgid "Streaming from a browser is not available on this server."
+msgstr "A transmissão pelo navegador não está disponível neste servidor."
+
+#: apps/live/views.py templates/live/transmit.html
+msgid "Sharing the screen depends on the browser: where it is not offered, the camera is the only source."
+msgstr "Compartilhar a tela depende do navegador: onde ele não oferece, só a câmera está disponível."

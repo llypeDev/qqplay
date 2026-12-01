@@ -6,7 +6,9 @@ browser really sends, so that part runs on recordings made by Chrome
 (``testdata/``): no encoder setting of FFmpeg's produces their format.
 """
 
+import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -589,9 +591,19 @@ class ChunkReadTests(unittest.TestCase):
                 raise PermissionError(13, "in use")
             return real(path)
 
-        with mock.patch.object(Path, "read_bytes", locked_twice):
+        with mock.patch.object(Path, "read_bytes", locked_twice), mock.patch.object(relay.os, "name", "nt"):
             self.assertEqual(relay._read_chunk(chunk), b"whole")
         self.assertEqual(len(calls), 3)
+
+    def test_off_windows_a_refused_read_is_an_error_at_once(self):
+        chunk = Path(tempfile.mkdtemp(prefix="akon-chunk-read-")) / "00000000.chunk"
+        self.addCleanup(shutil.rmtree, chunk.parent, True)
+        chunk.write_bytes(b"whole")
+        with mock.patch.object(Path, "read_bytes", side_effect=PermissionError(13, "denied")) as read, \
+                mock.patch.object(relay.os, "name", "posix"):
+            with self.assertRaises(PermissionError):
+                relay._read_chunk(chunk)
+        self.assertEqual(read.call_count, 1)
 
     def test_a_chunk_that_stays_locked_is_still_an_error(self):
         chunk = Path(tempfile.mkdtemp(prefix="akon-chunk-read-")) / "00000000.chunk"
@@ -599,3 +611,96 @@ class ChunkReadTests(unittest.TestCase):
         with mock.patch.object(Path, "read_bytes", side_effect=PermissionError(13, "in use")):
             with self.assertRaises(PermissionError):
                 relay._read_chunk(chunk)
+
+
+class ProbeReadTests(unittest.TestCase):
+    """A chunk that cannot be opened: transient on Windows only, unreadable elsewhere."""
+
+    def folder_with_refused_chunk(self):
+        folder = Path(tempfile.mkdtemp(prefix="akon-probe-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        (folder / "00000000.chunk").write_bytes(b"x" * 10)
+        original = Path.open
+
+        def denied(path, *args, **kwargs):
+            if path.name == "00000000.chunk":
+                raise PermissionError(13, "Permission denied")
+            return original(path, *args, **kwargs)
+
+        return folder, mock.patch.object(Path, "open", denied)
+
+    def test_off_windows_a_refused_chunk_is_unreadable_at_once(self):
+        folder, refused = self.folder_with_refused_chunk()
+        started = time.monotonic()
+        with refused, mock.patch.object(relay.shutil, "which", return_value="/usr/bin/ffprobe"), \
+                mock.patch.object(relay.os, "name", "posix"):
+            _pending, verdict = relay._startup_sample(folder)
+        self.assertEqual(verdict.why, "unreadable")
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_on_windows_a_refused_chunk_is_waited_for(self):
+        folder, refused = self.folder_with_refused_chunk()
+        with refused, mock.patch.object(relay.shutil, "which", return_value="/usr/bin/ffprobe"), \
+                mock.patch.object(relay.os, "name", "nt"), mock.patch.object(relay, "PROBE_WAIT_SECONDS", 0.3):
+            _pending, verdict = relay._startup_sample(folder)
+        self.assertNotEqual(verdict.why, "unreadable")
+
+
+class AliveTests(unittest.TestCase):
+    def test_a_recent_status_of_a_running_relay_is_alive(self):
+        self.assertTrue(relay.is_alive({"state": "running", "at": 999}, now=1000))
+        self.assertTrue(relay.is_alive({"state": "starting", "at": 999}, now=1000))
+
+    def test_a_status_that_has_gone_quiet_is_dead(self):
+        self.assertFalse(relay.is_alive({"state": "running", "at": 1000 - relay.STALE_SECONDS - 1}, now=1000))
+
+    def test_a_stopped_or_failed_relay_is_not_alive(self):
+        for state in ("stopped", "failed", ""):
+            with self.subTest(state=state):
+                self.assertFalse(relay.is_alive({"state": state, "at": 999}, now=1000))
+
+    def test_a_status_without_a_time_is_dead(self):
+        self.assertFalse(relay.is_alive({"state": "running"}, now=1000))
+        self.assertFalse(relay.is_alive({"state": "running", "at": True}, now=1000))
+
+    @unittest.skipIf(os.name == "nt", "the process is not checked on Windows: the age is all there is")
+    def test_a_process_that_is_gone_is_dead(self):
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        child.wait()
+        self.assertFalse(relay.is_alive({"state": "running", "at": time.time(), "pid": child.pid}))
+        self.assertTrue(relay.is_alive({"state": "running", "at": time.time(), "pid": os.getpid()}))
+
+
+class RedactionTests(unittest.TestCase):
+    """The stream key travels in the RTMP address: nothing written from the relay keeps it."""
+
+    def test_an_rtmp_address_loses_its_key(self):
+        self.assertNotIn("SEGREDO", relay.redact("to 'rtmp://live:1935/live/PB?key=SEGREDO' failed"))
+
+    def test_a_status_error_is_written_without_the_key(self):
+        folder = Path(tempfile.mkdtemp(prefix="akon-status-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        relay.write_status(folder, "failed", error="Error opening rtmp://live:1935/live/PB?key=SEGREDO")
+        self.assertNotIn("SEGREDO", (folder / relay.STATUS).read_text(encoding="utf-8"))
+
+    def test_ffmpeg_words_reach_the_log_without_the_key(self):
+        source = io.BytesIO(b"Output #0 to 'rtmp://live:1935/live/PB?key=SEGREDO'\nframe=1\n")
+        sink = io.BytesIO()
+        relay._copy_redacted(source, sink)
+        written = sink.getvalue().decode("utf-8")
+        self.assertNotIn("SEGREDO", written)
+        self.assertIn("frame=1", written)
+
+
+class StartErrorTests(unittest.TestCase):
+    def test_a_failed_start_names_no_command_and_so_no_key(self):
+        folder = Path(tempfile.mkdtemp(prefix="akon-start-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        target = "rtmp://live:1935/live/PB?key=SEGREDO"
+        error = subprocess.CalledProcessError(1, ["python", "-m", "apps.live.relay", "--target", target])
+        with mock.patch.object(relay.subprocess, "run", side_effect=error):
+            with self.assertRaises(relay.RelayStartError) as caught:
+                relay.start(folder, target, cwd=folder)
+        self.assertNotIn("SEGREDO", str(caught.exception))
+        self.assertIsNone(caught.exception.__cause__)
+        self.assertTrue(caught.exception.__suppress_context__)

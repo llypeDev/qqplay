@@ -12,7 +12,9 @@ so whoever reads a log could use it:
   the shared secret of the ingest server) and the LTI registration address
   (``/lti/register/<token>/``);
 - the ticket of the live's events, ``?t=`` on ``/live/<uid>/events/`` (and only
-  there: another ``t`` is a video's time, say, and stays).
+  there: another ``t`` is a video's time, say, and stays);
+- an RTMP address, ``rtmp://host/live/<playback>?key=<stream key>``: the key an
+  encoder publishes with, which the ingest server checks.
 
 The access logs of gunicorn and uvicorn, the errors of both, and the messages
 of the requests (django.request names the path of every 404) are redacted
@@ -48,7 +50,13 @@ PURCHASE_HOOK_SECRET = re.compile(r"""(/api/integrations/hooks/[^/\s"'?]+/)[^/\s
 EVENTS_TICKET = re.compile(r"""(/events/\?(?:[^\s"'&]+&)*t=)[^&\s"']+""")
 
 
+#: An RTMP address, whose ``?key=`` is an encoder's stream key (apps/live/relay.py
+#: prints none of them; ffmpeg's errors do): the whole address goes, host and key.
+RTMP_ADDRESS = re.compile(r"""rtmps?://[^\s"'<>]+""")
+
+
 def redact(text: str) -> str:
+    text = RTMP_ADDRESS.sub("rtmp://[redigido]", text)
     text = TOKEN_IN_PATH.sub(MARK, text)
     text = SECRET_SEGMENT.sub(r"\1[redigido]", text)
     text = PURCHASE_HOOK_SECRET.sub(r"\1[redigido]", text)

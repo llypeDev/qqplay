@@ -22,15 +22,24 @@ own words. Kept free of Django, like ``apps.media.pipeline``.
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections import deque
 from pathlib import Path
 
 from . import relay_probe
 
+#: The stream key travels in the RTMP address (``rtmp://host/live/<playback>?key=<key>``),
+#: and ffmpeg prints that address in its log and its errors: whatever is written down
+#: from here (a log, a status, an exception) goes through ``redact`` first.
+RTMP_ADDRESS = re.compile(r"""rtmps?://[^\s"'<>]+""")
+#: A relay writes its status every few chunks while it lives, so a status older than
+#: this belongs to a relay that is gone (after a reboot, a crash, a kill).
+STALE_SECONDS = 60
 POLL_SECONDS = 0.05
 #: Waiting for the first chunk after the session was opened.
 FIRST_CHUNK_SECONDS = 30
@@ -84,6 +93,43 @@ def command(ffmpeg: str, target: str, *, copy_video: bool = False, annex_b: bool
     ]
 
 
+class RelayStartError(Exception):
+    """The relay process did not start. Its text names the kind of failure only:
+    the command that failed holds the stream key."""
+
+
+def redact(text: str) -> str:
+    """The text with every RTMP address taken out, and so every stream key."""
+    return RTMP_ADDRESS.sub("rtmp://[redigido]", text)
+
+
+def ffmpeg_available() -> bool:
+    return shutil.which("ffmpeg") is not None
+
+
+def is_alive(status: dict, now: float | None = None) -> bool:
+    """Whether the relay that wrote this status may still be running: it has not
+    stopped or failed, its last word is recent, and (where the host can tell) its
+    process exists. A status from a relay that died keeps saying "running"."""
+    if status.get("state") not in ("starting", "running"):
+        return False
+    at = status.get("at")
+    if isinstance(at, bool) or not isinstance(at, (int, float)):
+        return False
+    if (time.time() if now is None else now) - at > STALE_SECONDS:
+        return False
+    pid = status.get("pid")
+    if isinstance(pid, int) and pid > 0 and os.name != "nt":
+        # On Windows os.kill(pid, 0) would end the process: there the age is all there is.
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass  # it exists, and belongs to someone else
+    return True
+
+
 def read_status(folder: Path) -> dict:
     try:
         return json.loads((Path(folder) / STATUS).read_text(encoding="utf-8"))
@@ -93,6 +139,8 @@ def read_status(folder: Path) -> dict:
 
 def write_status(folder: Path, state: str, **extra) -> None:
     folder = Path(folder)
+    if isinstance(extra.get("error"), str):
+        extra["error"] = redact(extra["error"])
     payload = {"state": state, "at": time.time(), **extra}
     temporary = folder / f".{STATUS}.tmp"
     temporary.write_text(json.dumps(payload), encoding="utf-8")
@@ -147,10 +195,12 @@ def _startup_sample(folder: Path, preset=relay_probe.HD) -> tuple[deque[bytes], 
             time.sleep(POLL_SECONDS)
             continue
         except PermissionError:
-            # Windows refuses to open a chunk the web process is renaming into place
-            # for a moment: wait for it, as for a chunk not yet there.
-            time.sleep(POLL_SECONDS)
-            continue
+            if os.name == "nt":
+                # Windows refuses to open a chunk the web process is renaming into
+                # place for a moment: wait for it, as for a chunk not yet there.
+                time.sleep(POLL_SECONDS)
+                continue
+            return pending, relay_probe.Verdict(encode, "unreadable")
         except OSError:
             return pending, relay_probe.Verdict(encode, "unreadable")
         pending.append(data)
@@ -188,13 +238,22 @@ def _log_tail(folder: Path) -> str:
 def _read_chunk(chunk: Path) -> bytes:
     """The bytes of a chunk. On Windows a chunk the web process is renaming into
     place cannot be opened for a moment (PermissionError): the read waits for it
-    rather than ending the stream."""
+    rather than ending the stream. Elsewhere a refused read is an error."""
+    if os.name != "nt":
+        return chunk.read_bytes()
     for _attempt in range(100):
         try:
             return chunk.read_bytes()
         except PermissionError:
             time.sleep(POLL_SECONDS)
     return chunk.read_bytes()
+
+
+def _copy_redacted(source, sink) -> None:
+    """ffmpeg's own words, into the log, with the addresses it prints taken out."""
+    for line in iter(source.readline, b""):
+        sink.write(redact(line.decode("utf-8", "replace")).encode("utf-8"))
+        sink.flush()
 
 
 def run(folder: Path, target: str, preset=relay_probe.HD) -> int:
@@ -206,6 +265,7 @@ def run(folder: Path, target: str, preset=relay_probe.HD) -> int:
     with (folder / "ffmpeg.log").open("ab") as log:
         write_status(folder, "running", pid=os.getpid(), fed=0)
         process = None
+        reader = None
         pending = deque()
         video = why = ""
         expected = 0
@@ -226,8 +286,11 @@ def run(folder: Path, target: str, preset=relay_probe.HD) -> int:
                         process = subprocess.Popen(
                             command(ffmpeg, target, copy_video=copy_video, annex_b=verdict.annex_b,
                                     preset=preset),
-                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log,
+                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                         )
+                        # ffmpeg writes the stream key into its log: its words go through the redaction.
+                        reader = threading.Thread(target=_copy_redacted, args=(process.stderr, log), daemon=True)
+                        reader.start()
                     data = pending.popleft() if pending else _read_chunk(chunk)
                     chunk.unlink(missing_ok=True)
                     try:
@@ -269,6 +332,8 @@ def run(folder: Path, target: str, preset=relay_probe.HD) -> int:
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+                if reader is not None:
+                    reader.join(timeout=10)  # its last words reach the log before the status says so
             for leftover in folder.glob("*.chunk"):
                 leftover.unlink(missing_ok=True)
             if reason == "failed":
@@ -305,18 +370,22 @@ def spawn(folder: Path, target: str, preset=relay_probe.HD) -> None:
 
 
 def start(folder: Path, target: str, cwd: Path, *, height: int = 720) -> None:
-    """Start a detached relay from the web process."""
+    """Start a detached relay from the web process. A failure raises RelayStartError,
+    whose text says only what kind of failure it was: the command holds the key."""
     write_status(folder, "starting")
-    subprocess.run(
-        [sys.executable, "-m", "apps.live.relay", "spawn", "--dir", str(folder),
-         "--target", target, "--height", str(height)],
-        cwd=str(cwd),
-        check=True,
-        timeout=15,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    try:
+        subprocess.run(
+            [sys.executable, "-m", "apps.live.relay", "spawn", "--dir", str(folder),
+             "--target", target, "--height", str(height)],
+            cwd=str(cwd),
+            check=True,
+            timeout=15,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RelayStartError(f"the relay did not start ({type(exc).__name__})") from None
 
 
 def cleanup(root: Path, max_age_seconds: int) -> int:
@@ -334,7 +403,8 @@ def cleanup(root: Path, max_age_seconds: int) -> int:
                 continue
             status = read_status(session)
             age = now - session.stat().st_mtime
-            finished = status.get("state") in ("stopped", "failed")
+            # A relay that stopped, failed, or died without a word (a reboot, a kill)
+            finished = status.get("state") in ("stopped", "failed") or not is_alive(status, now)
             if age > max_age_seconds and (finished or age > max_age_seconds * 24):
                 shutil.rmtree(session, ignore_errors=True)
                 removed += 1

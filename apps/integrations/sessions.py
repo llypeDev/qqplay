@@ -27,7 +27,7 @@ from django.views.decorators.csrf import csrf_exempt
 
 from apps.core.embedding import language_from
 
-from .models import ExternalIdentity, Integration
+from .models import EVERY_CLASS, ExternalIdentity, Integration
 from .tokens import FULL_PLAYER, PLAYER_OPTIONS
 
 SALT = "qqplay.integrations.session"
@@ -75,14 +75,16 @@ class EmbedContext:
         return bool(self.identity and self.identity.is_moderator and self.grants_live(live))
 
     def reaches(self, live) -> bool:
-        """The live is the integration owner's and, when this session holds a
-        right to transmit, of a class that the token which gave the right named.
-        Anything else is not found, for transmitting."""
+        """The live is the integration owner's and of a class this session may
+        reach: the person's classes when it holds no right (a live of another class
+        is not found, as for watching), and, with a right to transmit, the classes
+        its token named ("*" is every class, as for the person's classes)."""
         if not self.integration.grants_live(live):
             return False
         if self.broadcast is None:
-            return True
-        return bool(set(self.broadcast[1]) & set(live.group_list))
+            return self.identity is None or self.identity.in_groups(live.group_list)
+        classes = set(self.broadcast[1])
+        return EVERY_CLASS in classes or bool(classes & set(live.group_list))
 
     def broadcasts(self, live) -> bool:
         """May transmit this live from the school's page: this session was given

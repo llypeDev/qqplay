@@ -10,8 +10,6 @@ import logging
 import os
 import re
 import secrets
-import subprocess
-import time
 from functools import wraps
 from pathlib import Path
 
@@ -641,7 +639,9 @@ def _cast_session(live: Live, session: str) -> Path:
 
 
 def _is_running(folder: Path) -> bool:
-    return not (folder / "end").exists() and relay.read_status(folder).get("state") in ("starting", "running")
+    """A stream that is on air: not ended, and its relay still alive. A relay that
+    died with its status still saying "running" (a reboot, a kill) does not count."""
+    return not (folder / "end").exists() and relay.is_alive(relay.read_status(folder))
 
 
 def _active_casts(live: Live) -> list:
@@ -677,6 +677,12 @@ def _start_cast(request, live: Live, *, embed: bool = False):
         return JsonResponse({"detail": _("This live has ended.")}, status=409)
     if not settings.LIVE_HOOK_SECRET:
         return JsonResponse({"detail": _("Live ingest is not configured on this server.")}, status=503)
+    if not relay.ffmpeg_available():
+        # Said now, not after the stream has been accepted and then lost: the relay would need ffmpeg.
+        return JsonResponse(
+            {"detail": _("Streaming from a browser is not available on this server.")},
+            status=503,
+        )
     active = _active_casts(live)
     if active:
         # Only one source at a time: the earlier browser stream stops first.
@@ -700,17 +706,17 @@ def _start_cast(request, live: Live, *, embed: bool = False):
                 raise _LimitReached
             return _launch(request, live, embed=True)
     except _LimitReached:
+        # Generic: a page's visitor learns nothing of other schools' streams.
         return JsonResponse(
-            {"detail": _("Another stream from a browser is on air on this server. Try again when it ends."),
-             "code": "limit"},
+            {"detail": _("We could not start the stream now. Try again in a few minutes."), "code": "limit"},
             status=409,
         )
 
 
-#: A start of a page's stream holds this file while it counts and starts.
+#: A start of a page's stream holds this file's lock while it counts and starts.
+#: The lock belongs to the process that takes it: the operating system drops it
+#: when that process ends, so no leftover file can refuse a start.
 START_LOCK = ".starting"
-#: A start that died while holding the lock gives it up after this long.
-START_LOCK_SECONDS = 30
 
 
 class _LimitReached(Exception):
@@ -722,18 +728,45 @@ class _LimitReached(Exception):
 def _start_lock():
     root = Path(settings.LIVE_BROWSER_DIR)
     root.mkdir(parents=True, exist_ok=True)
-    lock = root / START_LOCK
-    with contextlib.suppress(FileNotFoundError):
-        if time.time() - lock.stat().st_mtime > START_LOCK_SECONDS:
-            lock.unlink()
+    with (root / START_LOCK).open("a+b") as handle:
+        if not _lock_now(handle):
+            raise _LimitReached
+        try:
+            yield
+        finally:
+            _unlock(handle)
+
+
+def _lock_now(handle) -> bool:
+    """Take the lock without waiting: False when another process holds it."""
     try:
-        os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-    except FileExistsError:
-        raise _LimitReached from None
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def _unlock(handle) -> None:
     try:
-        yield
-    finally:
-        lock.unlink(missing_ok=True)
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass  # closing the file lets go of it all the same
 
 
 def _launch(request, live: Live, *, embed: bool) -> JsonResponse:
@@ -744,9 +777,11 @@ def _launch(request, live: Live, *, embed: bool) -> JsonResponse:
     try:
         height = 1080 if request.POST.get("height") == "1080" else 720
         relay.start(folder, target, cwd=settings.BASE_DIR, height=height)
-    except (OSError, subprocess.SubprocessError) as exc:
-        logger.exception("live %s: the browser relay did not start", live.uid)
-        relay.write_status(folder, "failed", reason="failed", error=str(exc)[:300])
+    except (relay.RelayStartError, OSError) as exc:
+        # Only the kind of failure: the target holds the stream key, and so does any text that names it.
+        kind = str(exc) if isinstance(exc, relay.RelayStartError) else type(exc).__name__
+        logger.error("live %s: the browser relay did not start (%s)", live.uid, type(exc).__name__)
+        relay.write_status(folder, "failed", reason="failed", error=kind[:300])
         return JsonResponse({"detail": _("The stream could not be started on the server.")}, status=503)
     if embed:
         routes = ("integrations:live_transmit_chunk", "integrations:live_transmit_stop")

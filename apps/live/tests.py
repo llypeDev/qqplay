@@ -1,7 +1,9 @@
 """Lives: ingest callbacks, the state machine, recordings, pages and chat."""
+import json
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -747,10 +749,14 @@ class BrowserCastTests(LiveTestCase):
         self.root = Path(tempfile.mkdtemp(prefix="akon-cast-test-"))
         self.dir_override = override_settings(LIVE_BROWSER_DIR=str(self.root))
         self.dir_override.enable()
+        # The relay is mocked below: these tests need no ffmpeg on the machine.
+        self.ffmpeg = mock.patch("apps.live.relay.ffmpeg_available", return_value=True)
+        self.ffmpeg.start()
         self.client.force_login(self.owner)
         self.start_url = reverse("live:cast_start", args=[self.live.uid])
 
     def tearDown(self):
+        self.ffmpeg.stop()
         self.dir_override.disable()
         shutil.rmtree(self.root, ignore_errors=True)
         super().tearDown()
@@ -792,7 +798,8 @@ class BrowserCastTests(LiveTestCase):
     def test_an_earlier_browser_stream_is_stopped_first(self):
         earlier = self.root / self.live.playback_id / "0123456789abcdef"
         earlier.mkdir(parents=True)
-        (earlier / "status.json").write_text('{"state": "running"}')
+        # A relay that is writing: its status is recent (a relay that has gone quiet is dead).
+        (earlier / "status.json").write_text(json.dumps({"state": "running", "at": time.time()}))
         response, start = self.start()
         self.assertEqual(response.status_code, 409)
         start.assert_not_called()

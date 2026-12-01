@@ -9,9 +9,13 @@ Everything else is refused: no session (401), no right or a right that ran out
 a second stream on the server (409). The studio's own casts keep their cookie and
 CSRF token, and are not refused by that limit.
 """
+import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
+import threading
 import time
 from datetime import datetime
 from datetime import timezone as dt_timezone
@@ -23,10 +27,14 @@ from django.urls import reverse
 
 from apps.live import relay, views
 from apps.live.models import Live
+from config.logredact import redact as redact_log
 
 from . import sessions, tokens
 from .models import ExternalIdentity, Integration
 from .tests import SITE, IntegrationTestCase, make_user
+
+#: The relay's start as it is, before the tests below replace it with a mock.
+REAL_START = relay.start
 
 CHUNK = "application/octet-stream"
 
@@ -107,6 +115,9 @@ class TransmitTestCase(IntegrationTestCase):
         patcher = mock.patch("apps.live.relay.start", side_effect=_starting)
         self.relay_start = patcher.start()
         self.addCleanup(patcher.stop)
+        ffmpeg = mock.patch("apps.live.relay.ffmpeg_available", return_value=True)
+        ffmpeg.start()
+        self.addCleanup(ffmpeg.stop)
 
     def transmitter(self, **claims):
         """The session of a page whose school signed the person in with the right to transmit."""
@@ -299,17 +310,11 @@ class TransmitApiTests(TransmitTestCase):
         self.assertEqual(response.status_code, 201)
 
     def test_a_start_in_progress_holds_the_limit(self):
-        lock = self.root / views.START_LOCK
-        lock.touch()
-        response = self.start(self.transmitter())
+        with views._start_lock():  # another start is counting and starting right now
+            response = self.start(self.transmitter())
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json()["code"], "limit")
-        self.assertTrue(lock.exists())  # somebody else's start is not undone
-        # A start that died holding the lock gives it up after a while.
-        old = time.time() - views.START_LOCK_SECONDS - 5
-        os.utime(lock, (old, old))
-        self.assertEqual(self.start(self.transmitter()).status_code, 201)
-        self.assertFalse(lock.exists())
+        self.relay_start.assert_not_called()
 
     def test_the_studio_still_needs_its_csrf_token(self):
         client = Client(enforce_csrf_checks=True)
@@ -364,3 +369,134 @@ class PageTests(TransmitTestCase):
         response = self.page(query="&lang=en")
         self.assertContains(response, '<html lang="en">')
         self.assertContains(response, "jsi18n/?lang=en")
+
+
+class StarClassTests(TransmitTestCase):
+    """The "*" class is every class, for transmitting as for watching."""
+
+    def test_a_token_for_every_class_may_transmit_a_class_live(self):
+        self.assertEqual(self.start(self.transmitter(groups=["*"])).status_code, 201)
+
+    def test_the_star_inside_a_list_of_classes_counts_too(self):
+        self.assertEqual(self.start(self.transmitter(groups=["ev-q", "*"])).status_code, 201)
+
+    def test_a_list_without_the_star_or_the_live_class_is_not_found(self):
+        self.assertEqual(self.start(self.transmitter(groups=["ev-z"])).status_code, 404)
+        self.relay_start.assert_not_called()
+
+
+class OtherClassTests(TransmitTestCase):
+    """Without a right to transmit, another class's live is not found (404), as
+    watching it is; a live of the same class is only refused (403)."""
+
+    def test_a_viewer_of_another_class_without_the_right_is_not_found(self):
+        self.assertEqual(self.start(self.session(groups=["ev-z"])).status_code, 404)
+        self.relay_start.assert_not_called()
+
+    def test_a_viewer_of_the_same_class_without_the_right_is_refused(self):
+        response = self.start(self.session(groups=["ev-x"]))
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["code"], "broadcast")
+
+
+class OrphanTests(TransmitTestCase):
+    """A relay that died (a reboot, a kill) leaves its status saying "running": it
+    must not hold the server's limit for a day."""
+
+    def orphan(self, at, pid=None, playback=None):
+        folder = self.root / (playback or self.live.playback_id) / "fedcba9876543210"
+        folder.mkdir(parents=True)
+        status = {"state": "running", "at": at, "fed": 4}
+        if pid is not None:
+            status["pid"] = pid
+        (folder / "status.json").write_text(json.dumps(status), encoding="utf-8")
+        return folder
+
+    def test_an_orphaned_stream_of_two_hours_does_not_refuse_a_page(self):
+        self.orphan(time.time() - 7200, pid=999999)
+        response = self.start(self.transmitter())
+        self.assertEqual(response.status_code, 201, response.content)
+
+    def test_a_relay_that_still_writes_holds_the_limit(self):
+        other = Live.objects.create(owner=self.owner, title="Outra aula", groups="ev-q")
+        self.orphan(time.time(), pid=os.getpid(), playback=other.playback_id)
+        response = self.start(self.transmitter())
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "limit")
+
+    def test_the_cleanup_removes_an_orphan_within_the_hour(self):
+        # Ten minutes old: removed now, though the old rule kept a "running" folder for a day.
+        folder = self.orphan(time.time() - 600, pid=999999)
+        old = time.time() - 600
+        os.utime(folder, (old, old))
+        self.assertEqual(relay.cleanup(self.root, 60), 1)
+        self.assertFalse(folder.exists())
+
+
+class StartLockTests(TransmitTestCase):
+    def test_a_lock_file_left_behind_does_not_refuse_a_start(self):
+        (self.root / views.START_LOCK).write_bytes(b"")  # no process holds it
+        self.assertEqual(self.start(self.transmitter()).status_code, 201)
+
+    def test_a_second_start_at_the_same_time_is_refused_while_the_first_holds_the_lock(self):
+        holding = threading.Event()
+
+        def first():
+            with views._start_lock():
+                holding.set()
+                time.sleep(0.5)
+
+        worker = threading.Thread(target=first)
+        worker.start()
+        self.assertTrue(holding.wait(5))
+        try:
+            with self.assertRaises(views._LimitReached):
+                with views._start_lock():
+                    pass
+        finally:
+            worker.join()
+        with views._start_lock():  # free again once the first start is done
+            pass
+
+
+class StreamKeyTests(TransmitTestCase):
+    def test_a_failed_start_shows_no_stream_key_in_the_log_or_the_status(self):
+        self.relay_start.side_effect = REAL_START  # the real start, whose command holds the key
+
+        def failing(args, **kwargs):
+            raise subprocess.CalledProcessError(1, args)
+
+        with mock.patch("apps.live.relay.subprocess.run", side_effect=failing):
+            with self.assertLogs("apps.live.views", "ERROR") as logs:
+                response = self.start(self.transmitter())
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn(self.live.stream_key, "\n".join(logs.output) + response.content.decode())
+        (folder,) = (self.root / self.live.playback_id).iterdir()
+        status = (folder / "status.json").read_text(encoding="utf-8")
+        self.assertEqual(json.loads(status)["state"], "failed")
+        self.assertNotIn(self.live.stream_key, status)
+        self.assertNotIn("?key=", status)
+
+    def test_the_log_redactor_takes_the_key_out_of_an_rtmp_address(self):
+        text = "Output #0 to 'rtmp://live:1935/live/PB123?key=SEGREDO-42' failed"
+        self.assertNotIn("SEGREDO-42", redact_log(text))
+        self.assertNotIn("SEGREDO-42", redact_log("rtmp://live:1935/live/PB?key=SEGREDO-42&x=1"))
+
+
+class FfmpegTests(TransmitTestCase):
+    def test_without_ffmpeg_the_start_is_refused_before_anything_is_made(self):
+        with mock.patch("apps.live.relay.ffmpeg_available", return_value=False):
+            response = self.start(self.transmitter())
+        self.assertEqual(response.status_code, 503)
+        self.relay_start.assert_not_called()
+        self.assertFalse((self.root / self.live.playback_id).exists())
+
+
+class BusyMessageTests(TransmitTestCase):
+    def test_the_busy_message_tells_nothing_of_other_schools(self):
+        self.running_elsewhere()
+        response = self.start(self.transmitter())
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "limit")
+        self.assertEqual(response.json()["detail"],
+                         "Não foi possível iniciar a transmissão agora; tente em alguns minutos.")
