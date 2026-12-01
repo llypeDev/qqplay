@@ -37,6 +37,14 @@ urlpatterns = [
     path("embed/api/live/<str:uid>/chat/<int:message_id>/mute/", embed_api(live_views.chat_mute), name="live_mute"),
     path("embed/api/live/<str:uid>/chat/unmute/<int:mute_id>/", embed_api(live_views.chat_unmute), name="live_unmute"),
     path("embed/api/live/<str:uid>/chat/settings/", embed_api(live_views.chat_settings), name="live_settings"),
+    # transmitting the live from the school's page (apps.live.views, "transmit...")
+    path("embed/api/live/<str:uid>/transmitir/", embed_api(live_views.transmit_start), name="live_transmit_start"),
+    path("embed/api/live/<str:uid>/transmitir/encerrar/", embed_api(live_views.transmit_end),
+         name="live_transmit_end"),
+    path("embed/api/live/<str:uid>/transmitir/<str:session>/<int:seq>/", embed_api(live_views.transmit_chunk),
+         name="live_transmit_chunk"),
+    path("embed/api/live/<str:uid>/transmitir/<str:session>/stop/", embed_api(live_views.transmit_stop),
+         name="live_transmit_stop"),
     # videos of the library and their comments, in a site's frame
     path("embed/api/media/<str:uid>/", embed_api(media_api.info), name="media_info"),
     path("embed/api/media/<str:uid>/progress/", embed_api(media_api.progress), name="media_progress"),

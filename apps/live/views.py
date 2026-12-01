@@ -7,9 +7,10 @@ what changed in the chat since the version the page has (see chat.py).
 import contextlib
 import json
 import logging
+import os
 import re
 import secrets
-import subprocess
+from functools import wraps
 from pathlib import Path
 
 from django import forms
@@ -637,25 +638,51 @@ def _cast_session(live: Live, session: str) -> Path:
     return folder
 
 
+def _is_running(folder: Path) -> bool:
+    """A stream that is on air: not ended, and its relay still alive. A relay that
+    died with its status still saying "running" (a reboot, a kill) does not count."""
+    return not (folder / "end").exists() and relay.is_alive(relay.read_status(folder))
+
+
 def _active_casts(live: Live) -> list:
     root = _cast_root(live)
     if not root.is_dir():
         return []
+    return [folder for folder in root.iterdir() if folder.is_dir() and _is_running(folder)]
+
+
+def _server_casts() -> list:
+    """Every stream from a browser on this server, whatever live it is for: the
+    relays share one processor, so the limit on a school's pages counts them all."""
+    root = Path(settings.LIVE_BROWSER_DIR)
+    if not root.is_dir():
+        return []
     return [
-        folder for folder in root.iterdir()
-        if folder.is_dir() and not (folder / "end").exists()
-        and relay.read_status(folder).get("state") in ("starting", "running")
+        folder for live_dir in root.iterdir() if live_dir.is_dir()
+        for folder in live_dir.iterdir() if folder.is_dir() and _is_running(folder)
     ]
 
 
 @login_required
 @require_POST
 def cast_start(request, uid: str):
-    live = _editable(request, uid)
+    return _start_cast(request, _editable(request, uid))
+
+
+def _start_cast(request, live: Live, *, embed: bool = False):
+    """Start the relay for a live. The studio (``embed`` false) and a school's
+    page (``embed`` true) share it; the page's answer names its own routes and
+    is held to the server's limit on streams from a browser."""
     if live.is_ended:
         return JsonResponse({"detail": _("This live has ended.")}, status=409)
     if not settings.LIVE_HOOK_SECRET:
         return JsonResponse({"detail": _("Live ingest is not configured on this server.")}, status=503)
+    if not relay.ffmpeg_available():
+        # Said now, not after the stream has been accepted and then lost: the relay would need ffmpeg.
+        return JsonResponse(
+            {"detail": _("Streaming from a browser is not available on this server.")},
+            status=503,
+        )
     active = _active_casts(live)
     if active:
         # Only one source at a time: the earlier browser stream stops first.
@@ -669,7 +696,80 @@ def cast_start(request, uid: str):
         return JsonResponse(
             {"detail": _("An encoder is already streaming to this live. Stop it first.")}, status=409
         )
+    if not embed:
+        return _launch(request, live, embed=False)
+    # A page's start counts the streams on the server and starts its own under
+    # one lock, so two starts at once cannot both pass the limit.
+    try:
+        with _start_lock():
+            if len(_server_casts()) >= settings.LIVE_BROWSER_MAX_STREAMS:
+                raise _LimitReached
+            return _launch(request, live, embed=True)
+    except _LimitReached:
+        # Generic: a page's visitor learns nothing of other schools' streams.
+        return JsonResponse(
+            {"detail": _("We could not start the stream now. Try again in a few minutes."), "code": "limit"},
+            status=409,
+        )
 
+
+#: A start of a page's stream holds this file's lock while it counts and starts.
+#: The lock belongs to the process that takes it: the operating system drops it
+#: when that process ends, so no leftover file can refuse a start.
+START_LOCK = ".starting"
+
+
+class _LimitReached(Exception):
+    """A page's stream cannot start: the server's limit is reached, or another
+    start is counting right now."""
+
+
+@contextlib.contextmanager
+def _start_lock():
+    root = Path(settings.LIVE_BROWSER_DIR)
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / START_LOCK).open("a+b") as handle:
+        if not _lock_now(handle):
+            raise _LimitReached
+        try:
+            yield
+        finally:
+            _unlock(handle)
+
+
+def _lock_now(handle) -> bool:
+    """Take the lock without waiting: False when another process holds it."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def _unlock(handle) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass  # closing the file lets go of it all the same
+
+
+def _launch(request, live: Live, *, embed: bool) -> JsonResponse:
     session = secrets.token_hex(8)
     folder = _cast_root(live) / session
     folder.mkdir(parents=True)
@@ -677,15 +777,21 @@ def cast_start(request, uid: str):
     try:
         height = 1080 if request.POST.get("height") == "1080" else 720
         relay.start(folder, target, cwd=settings.BASE_DIR, height=height)
-    except (OSError, subprocess.SubprocessError) as exc:
-        logger.exception("live %s: the browser relay did not start", live.uid)
-        relay.write_status(folder, "failed", reason="failed", error=str(exc)[:300])
+    except (relay.RelayStartError, OSError) as exc:
+        # Only the kind of failure: the target holds the stream key, and so does any text that names it.
+        kind = str(exc) if isinstance(exc, relay.RelayStartError) else type(exc).__name__
+        logger.error("live %s: the browser relay did not start (%s)", live.uid, type(exc).__name__)
+        relay.write_status(folder, "failed", reason="failed", error=kind[:300])
         return JsonResponse({"detail": _("The stream could not be started on the server.")}, status=503)
+    if embed:
+        routes = ("integrations:live_transmit_chunk", "integrations:live_transmit_stop")
+    else:
+        routes = ("live:cast_chunk", "live:cast_stop")
     return JsonResponse(
         {
             "session": session,
-            "chunk_url": reverse("live:cast_chunk", args=[live.uid, session, 0]),
-            "stop_url": reverse("live:cast_stop", args=[live.uid, session]),
+            "chunk_url": reverse(routes[0], args=[live.uid, session, 0]),
+            "stop_url": reverse(routes[1], args=[live.uid, session]),
         },
         status=201,
     )
@@ -694,7 +800,10 @@ def cast_start(request, uid: str):
 @login_required
 @require_POST
 def cast_chunk(request, uid: str, session: str, seq: int):
-    live = _editable(request, uid)
+    return _chunk_cast(request, _editable(request, uid), session, seq)
+
+
+def _chunk_cast(request, live: Live, session: str, seq: int):
     folder = _cast_session(live, session)
     status = relay.read_status(folder)
     state = status.get("state", "")
@@ -739,10 +848,122 @@ def _log_cast_video(live: Live, folder: Path, video: str, why: str) -> None:
 @login_required
 @require_POST
 def cast_stop(request, uid: str, session: str):
-    live = _editable(request, uid)
+    return _stop_cast(_editable(request, uid), session)
+
+
+def _stop_cast(live: Live, session: str) -> JsonResponse:
     folder = _cast_session(live, session)
     (folder / "end").touch()
     return JsonResponse({"stopping": True})
+
+
+# ------------------------------------------------ transmitting from a school's page
+#
+# The page a school shows in its frame (embed/live/<uid>/transmitir/) runs the
+# same caster and posts to the same relay as the studio. A frame has no cookie:
+# it sends the session it was given, and only a session whose own token said
+# ``broadcast: true`` (apps.integrations.sessions, EmbedContext.broadcasts) gets
+# through. Other sessions of the same person do not count. Nothing here reads a
+# cookie or needs a CSRF token.
+
+
+def _refusal(message: str, code: str, status: int) -> JsonResponse:
+    return JsonResponse({"detail": message, "code": code}, status=status)
+
+
+def broadcasting(view):
+    """Let a site's frame reach a view only when its person may transmit the
+    live; the view gets the live. The checks run before the relay is touched:
+    no session is a 401, another school's live (or another class's) a 404, and
+    a session without the right, or whose right ran out, a 403."""
+
+    @wraps(view)
+    def wrapper(request, uid: str, **kwargs):
+        embed = getattr(request, "embed", None)
+        if embed is None:
+            return _refusal(_("Sign in through your school's page again to transmit."), "session", 401)
+        live = Live.objects.filter(uid=uid).first()
+        if live is None or not embed.reaches(live):
+            raise Http404("live not found")
+        if not embed.broadcasts(live):
+            return _refusal(
+                _("You may not transmit this live, or the right to do it has run out."), "broadcast", 403
+            )
+        return view(request, live, **kwargs)
+
+    return wrapper
+
+
+@broadcasting
+@require_POST
+def transmit_start(request, live: Live):
+    return _start_cast(request, live, embed=True)
+
+
+@broadcasting
+@require_POST
+def transmit_chunk(request, live: Live, session: str, seq: int):
+    return _chunk_cast(request, live, session, seq)
+
+
+@broadcasting
+@require_POST
+def transmit_stop(request, live: Live, session: str):
+    return _stop_cast(live, session)
+
+
+@broadcasting
+@require_POST
+def transmit_end(request, live: Live):
+    """End the live from the school's page, as the studio does: the browser's
+    stream stops first, so the relay does not keep publishing into a live that
+    is over. A live that has already ended answers 409."""
+    if live.is_ended or not services.end(live):
+        return _refusal(_("This live has already ended."), "ended", 409)
+    for folder in _active_casts(live):
+        (folder / "end").touch()
+    return JsonResponse({"state": "ended"})
+
+
+#: What the page may do with the camera, the microphone and the screen: only
+#: itself. The school's frame gets them from its own allow attribute.
+TRANSMIT_PERMISSIONS = "camera=(self), microphone=(self), display-capture=(self)"
+
+
+def transmit(request, uid: str):
+    """The page a school shows in its frame to transmit a live from the browser."""
+    from apps.integrations.models import Integration
+
+    school = (request.GET.get("school") or "")[:40]
+    integration = Integration.objects.filter(key=school, is_active=True).first() if school else None
+    live = Live.objects.filter(uid=uid).first()
+    if live is None or integration is None or not integration.grants_live(live):
+        return embed_missing(request, "live")
+    # Nothing of the live but its routes: the page is shown to whoever has the key and the address.
+    context = {
+        "start_url": reverse("integrations:live_transmit_start", args=[live.uid]),
+        "end_url": reverse("integrations:live_transmit_end", args=[live.uid]),
+        "state_url": reverse("integrations:live_state", args=[live.uid]),
+    }
+    # In the language the frame asked for, as the other frames do (?lang=).
+    language = language_from(request.GET.get("lang"))
+    context["frame_lang"] = language or ""
+    with translation.override(language) if language else contextlib.nullcontext():
+        # What the page's script says, translated here (the catalog has the rest).
+        context["texts"] = {
+            "waiting": _("Waiting for your school to sign you in."),
+            "signingIn": _("Signing you in…"),
+            "ready": _("Ready to go on air."),
+            "onAir": _("On air."),
+            "ended": _("This live has ended."),
+            "signInAgain": _("Your session ended. Your school's page will sign you in again."),
+            "forbidden": _("You may not transmit this live, or the right to do it has run out."),
+            "notFramed": _("Open this page from your school's site."),
+            "failed": _("The page could not reach QQplay. Try again."),
+        }
+        response = render(request, "live/transmit.html", context)
+    response["Permissions-Policy"] = TRANSMIT_PERMISSIONS
+    return allow_framing(response, integration)
 
 
 @login_required

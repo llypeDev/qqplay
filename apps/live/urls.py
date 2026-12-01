@@ -22,6 +22,8 @@ urlpatterns = [
     path("live/<str:uid>/chat/unmute/<int:mute_id>/", views.chat_unmute, name="chat_unmute"),
     path("live/<str:uid>/chat/settings/", views.chat_settings, name="chat_settings"),
     path("embed/live/<str:uid>/", views.embed, name="embed"),
+    # transmitting from a school's page (its API routes are in apps.integrations)
+    path("embed/live/<str:uid>/transmitir/", views.transmit, name="transmit"),
     # creators
     path("studio/lives/", views.studio_lives, name="studio"),
     path("studio/lives/new/", views.live_new, name="new"),

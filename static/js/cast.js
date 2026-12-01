@@ -104,6 +104,9 @@
 
   function Caster(root) {
     this.root = root;
+    // The studio sends its cookie and CSRF token. A school's page in a frame has
+    // no cookie: it sends the session it was given (see send), and says so here.
+    this.bearer = root.getAttribute("data-cast-transport") === "bearer";
     this.startUrl = root.getAttribute("data-start-url");
     this.video = root.querySelector("[data-cast-video]");
     this.placeholder = root.querySelector("[data-cast-placeholder]");
@@ -172,6 +175,30 @@
   Caster.prototype.say = function (text, kind) {
     this.status.textContent = text || "";
     this.status.className = "cast-status" + (kind ? " is-" + kind : "");
+  };
+
+  /* Every request to the portal. The studio's goes with its cookie and CSRF
+     token, as before; a school's page sends the session in the Authorization
+     header (root.__castSession, set by transmit.js) and no cookie at all. */
+  Caster.prototype.send = function (url, options) {
+    var init = options || {};
+    var headers = init.headers || {};
+    if (this.bearer) {
+      headers.Authorization = "Bearer " + (this.root.__castSession || "");
+      init.credentials = "omit";
+    } else {
+      headers["X-CSRFToken"] = csrf();
+      init.credentials = "same-origin";
+    }
+    init.headers = headers;
+    return fetch(url, init);
+  };
+
+  /* Tells the page around the caster when it goes on air or off, and when a
+     request was refused (its status: 401 for a session that ended, 403 for a
+     right to transmit that ran out). Nothing listens on the studio's page. */
+  Caster.prototype.announce = function (name, detail) {
+    this.root.dispatchEvent(new CustomEvent(name, { detail: detail || {} }));
   };
 
   /* Camera, or screen plus microphone (and the computer's sound when the
@@ -306,7 +333,13 @@
     this.say(denied
       ? gettext("The browser did not get permission to use the camera, the microphone or the screen.")
       : interpolate(gettext("Could not start: %(reason)s"), { reason: (error && error.message) || error }, true), "error");
+    this.failed(error);
     this.setStreaming(false);
+  };
+
+  /* A refusal the page may need to act on (see announce). */
+  Caster.prototype.failed = function (error) {
+    this.announce("cast:failed", { status: (error && error.status) || 0 });
   };
 
   Caster.prototype.setStreaming = function (on) {
@@ -321,26 +354,35 @@
       input.disabled = on;
     });
     this.root.classList.toggle("is-streaming", on);
+    this.announce("cast:streaming", { on: on });
   };
 
   Caster.prototype.start = function () {
     var self = this;
     if (this.streaming) return;
+    if (this.bearer && !this.root.__castSession) {
+      // Nothing to stream with until the school has signed the person in.
+      this.say(gettext("Waiting for your school to sign you in."), "warning");
+      return;
+    }
     this.startBtn.disabled = true;
     if (this.resolution) this.resolution.disabled = true;
     this.say(gettext("Starting…"));
     this.acquire()
       .then(function () {
-        return fetch(self.startUrl, {
+        return self.send(self.startUrl, {
           method: "POST",
-          credentials: "same-origin",
-          headers: { Accept: "application/json", "X-CSRFToken": csrf() },
+          headers: { Accept: "application/json" },
           body: new URLSearchParams({ height: String(self.captureHeight()) }),
         });
       })
       .then(function (response) {
         return response.json().catch(function () { return {}; }).then(function (payload) {
-          if (!response.ok) throw new Error(payload.detail || gettext("The server did not accept the stream."));
+          if (!response.ok) {
+            var refused = new Error(payload.detail || gettext("The server did not accept the stream."));
+            refused.status = response.status;
+            throw refused;
+          }
           return payload;
         });
       })
@@ -414,11 +456,10 @@
     var blob = this.queue.shift();
     var seq = this.seq;
     var attempt = 0;
-    var send = function () {
-      return fetch(self.chunkUrl(seq), {
+    var deliver = function () {
+      return self.send(self.chunkUrl(seq), {
         method: "POST",
-        credentials: "same-origin",
-        headers: { "X-CSRFToken": csrf(), "Content-Type": "application/octet-stream" },
+        headers: { "Content-Type": "application/octet-stream" },
         body: blob,
       }).then(function (response) {
         if (response.status === 409) {
@@ -428,18 +469,24 @@
             throw error;
           });
         }
-        if (!response.ok) throw new Error("HTTP " + response.status);
+        if (!response.ok) {
+          var refused = new Error("HTTP " + response.status);
+          refused.status = response.status;
+          throw refused;
+        }
         // The chunk is in. The answer also says what the relay does with the
         // video: "copy" or "encode", once it has seen enough to decide.
         return response.json().then(function (payload) {
           if (payload && payload.video) self.videoMode = payload.video;
         }, function () {});
       }).catch(function (error) {
-        if (error.final || ++attempt > MAX_RETRIES) throw error;
-        return wait(500 * Math.pow(2, attempt)).then(send);
+        // A school's page does not retry a refused session or right: they will not come back by waiting.
+        var refusedForGood = self.bearer && (error.status === 401 || error.status === 403);
+        if (error.final || refusedForGood || ++attempt > MAX_RETRIES) throw error;
+        return wait(500 * Math.pow(2, attempt)).then(deliver);
       });
     };
-    send().then(function () {
+    deliver().then(function () {
       self.seq = seq + 1;
       self.sent.push({ at: Date.now(), bytes: blob.size });
       self.sending = false;
@@ -448,6 +495,7 @@
     }, function (error) {
       self.sending = false;
       self.queue = [];
+      self.failed(error);
       if (self.streaming) self.stop(error.message, "error");
       else if (self.draining) self.draining();
     });
@@ -477,15 +525,19 @@
     }, true), "live");
   };
 
-  /* Stop recording, send what is left, tell the server, free the devices. */
+  /* Stop recording, send what is left, tell the server, free the devices. Returns
+     a promise that resolves once the stream has stopped and the server knows it
+     (a school's page waits for it before it ends the live). */
   Caster.prototype.stop = function (message, kind) {
     var self = this;
-    if (!this.streaming) return;
+    if (!this.streaming) return Promise.resolve();
     this.setStreaming(false);
     window.clearInterval(this.ticker);
     this.stopBtn.disabled = true;
     this.say(gettext("Stopping…"));
     var session = this.session;
+    var resolveStopped;
+    var stopped = new Promise(function (resolve) { resolveStopped = resolve; });
     var finish = function () {
       self.draining = null;
       var done = function () {
@@ -494,12 +546,12 @@
         self.stopBtn.disabled = false;
         self.say(message || gettext("Streaming stopped."), kind || "");
         if (kind === "error") toast(message, "error");
+        resolveStopped();
       };
       if (!session) return done();
-      fetch(session.stop_url, {
+      self.send(session.stop_url, {
         method: "POST",
-        credentials: "same-origin",
-        headers: { Accept: "application/json", "X-CSRFToken": csrf() },
+        headers: { Accept: "application/json" },
       }).then(done, done);
     };
     var drained = function () {
@@ -518,6 +570,7 @@
     }
     // Never wait forever on a dead connection.
     window.setTimeout(function () { if (self.draining) finish(); }, 10000);
+    return stopped;
   };
 
   function boot() {

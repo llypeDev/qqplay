@@ -6391,3 +6391,91 @@ msgstr "contexto da aula"
 #: apps/integrations/tokens.py
 msgid "The token's player claim is not valid: its keys are the options of section 6, true or false."
 msgstr "A claim player do token não é válida: suas chaves são as opções da seção 6, com true ou false."
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "Transmit the live"
+msgstr "Transmitir a live"
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "Transmit from this browser"
+msgstr "Transmitir deste navegador"
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "On a phone only the camera can be used: the screen cannot be shared from it."
+msgstr "No celular só é possível usar a câmera: a tela não pode ser compartilhada por ele."
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "Keep this page open while you are on air. You can switch to other windows."
+msgstr "Mantenha esta página aberta enquanto estiver no ar. Você pode usar outras janelas."
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "On a phone, do not lock the screen: the stream stops when the screen turns off."
+msgstr "No celular, não bloqueie a tela: a transmissão para quando a tela apaga."
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "Screen sharing works in Chrome and Edge on a computer."
+msgstr "Compartilhar a tela funciona no Chrome e no Edge, em computador."
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "End the live"
+msgstr "Encerrar a live"
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "End this live? Viewers stop seeing it, and the stream from this browser stops. This cannot be undone."
+msgstr "Encerrar esta live? Quem assiste deixa de vê-la, e a transmissão deste navegador para. Não dá para desfazer."
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "Yes, end the live"
+msgstr "Sim, encerrar a live"
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "Waiting for your school to sign you in."
+msgstr "Aguardando a sua escola identificar você."
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "Ready to go on air."
+msgstr "Pronto para entrar no ar."
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "Your session ended. Your school's page will sign you in again."
+msgstr "Sua sessão terminou. A página da sua escola vai identificar você de novo."
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "You may not transmit this live, or the right to do it has run out."
+msgstr "Você não pode transmitir esta live, ou o direito de fazê-lo acabou."
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "Open this page from your school's site."
+msgstr "Abra esta página pelo site da sua escola."
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "The page could not reach QQplay. Try again."
+msgstr "A página não conseguiu falar com o QQplay. Tente de novo."
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "Sign in through your school's page again to transmit."
+msgstr "Entre de novo pela página da sua escola para transmitir."
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "Another stream from a browser is on air on this server. Try again when it ends."
+msgstr "Outra transmissão pelo navegador está no ar neste servidor. Tente quando ela terminar."
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "This live has already ended."
+msgstr "Esta live já foi encerrada."
+
+#: templates/live/transmit.html apps/live/views.py
+msgid "On air."
+msgstr "No ar."
+
+#: apps/live/views.py templates/live/transmit.html
+msgid "We could not start the stream now. Try again in a few minutes."
+msgstr "Não foi possível iniciar a transmissão agora; tente em alguns minutos."
+
+#: apps/live/views.py templates/live/transmit.html
+msgid "Streaming from a browser is not available on this server."
+msgstr "A transmissão pelo navegador não está disponível neste servidor."
+
+#: apps/live/views.py templates/live/transmit.html
+msgid "Sharing the screen depends on the browser: where it is not offered, the camera is the only source."
+msgstr "Compartilhar a tela depende do navegador: onde ele não oferece, só a câmera está disponível."

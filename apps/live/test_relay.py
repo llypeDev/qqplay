@@ -6,11 +6,14 @@ browser really sends, so that part runs on recordings made by Chrome
 (``testdata/``): no encoder setting of FFmpeg's produces their format.
 """
 
+import io
 import json
+import os
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from dataclasses import replace
@@ -569,3 +572,206 @@ class StartupSampleTests(unittest.TestCase):
             with mock.patch.object(relay.shutil, "which", return_value="ffprobe"):
                 pending, answer = relay._startup_sample(folder, relay_probe.HD)
             self.assertEqual((list(pending), answer), ([], Verdict(ENCODE, "lost-chunk")))
+
+
+class ChunkReadTests(unittest.TestCase):
+    """Windows refuses to open a chunk the web process is renaming into place for a
+    moment: the read waits for it instead of ending the stream."""
+
+    def test_a_chunk_locked_for_a_moment_is_read_when_it_frees(self):
+        folder = Path(tempfile.mkdtemp(prefix="akon-chunk-read-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        chunk = folder / "00000000.chunk"
+        chunk.write_bytes(b"whole")
+        real = Path.read_bytes
+        calls = []
+
+        def locked_twice(path):
+            calls.append(path)
+            if len(calls) <= 2:
+                raise PermissionError(13, "in use")
+            return real(path)
+
+        with mock.patch.object(Path, "read_bytes", locked_twice), mock.patch.object(relay.os, "name", "nt"):
+            self.assertEqual(relay._read_chunk(chunk), b"whole")
+        self.assertEqual(len(calls), 3)
+
+    def test_off_windows_a_refused_read_is_an_error_at_once(self):
+        chunk = Path(tempfile.mkdtemp(prefix="akon-chunk-read-")) / "00000000.chunk"
+        self.addCleanup(shutil.rmtree, chunk.parent, True)
+        chunk.write_bytes(b"whole")
+        with mock.patch.object(Path, "read_bytes", side_effect=PermissionError(13, "denied")) as read, \
+                mock.patch.object(relay.os, "name", "posix"):
+            with self.assertRaises(PermissionError):
+                relay._read_chunk(chunk)
+        self.assertEqual(read.call_count, 1)
+
+    def test_a_chunk_that_stays_locked_is_still_an_error(self):
+        chunk = Path(tempfile.mkdtemp(prefix="akon-chunk-read-")) / "00000000.chunk"
+        self.addCleanup(shutil.rmtree, chunk.parent, True)
+        with mock.patch.object(Path, "read_bytes", side_effect=PermissionError(13, "in use")):
+            with self.assertRaises(PermissionError):
+                relay._read_chunk(chunk)
+
+
+class ProbeReadTests(unittest.TestCase):
+    """A chunk that cannot be opened: transient on Windows only, unreadable elsewhere."""
+
+    def folder_with_refused_chunk(self):
+        folder = Path(tempfile.mkdtemp(prefix="akon-probe-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        (folder / "00000000.chunk").write_bytes(b"x" * 10)
+        original = Path.open
+
+        def denied(path, *args, **kwargs):
+            if path.name == "00000000.chunk":
+                raise PermissionError(13, "Permission denied")
+            return original(path, *args, **kwargs)
+
+        return folder, mock.patch.object(Path, "open", denied)
+
+    def test_off_windows_a_refused_chunk_is_unreadable_at_once(self):
+        folder, refused = self.folder_with_refused_chunk()
+        started = time.monotonic()
+        with refused, mock.patch.object(relay.shutil, "which", return_value="/usr/bin/ffprobe"), \
+                mock.patch.object(relay.os, "name", "posix"):
+            _pending, verdict = relay._startup_sample(folder)
+        self.assertEqual(verdict.why, "unreadable")
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_on_windows_a_refused_chunk_is_waited_for(self):
+        folder, refused = self.folder_with_refused_chunk()
+        with refused, mock.patch.object(relay.shutil, "which", return_value="/usr/bin/ffprobe"), \
+                mock.patch.object(relay.os, "name", "nt"), mock.patch.object(relay, "PROBE_WAIT_SECONDS", 0.3):
+            _pending, verdict = relay._startup_sample(folder)
+        self.assertNotEqual(verdict.why, "unreadable")
+
+
+class AliveTests(unittest.TestCase):
+    def test_a_recent_status_of_a_running_relay_is_alive(self):
+        self.assertTrue(relay.is_alive({"state": "running", "at": 999}, now=1000))
+        self.assertTrue(relay.is_alive({"state": "starting", "at": 999}, now=1000))
+
+    def test_a_status_that_has_gone_quiet_is_dead(self):
+        self.assertFalse(relay.is_alive({"state": "running", "at": 1000 - relay.STALE_SECONDS - 1}, now=1000))
+
+    def test_a_stopped_or_failed_relay_is_not_alive(self):
+        for state in ("stopped", "failed", ""):
+            with self.subTest(state=state):
+                self.assertFalse(relay.is_alive({"state": state, "at": 999}, now=1000))
+
+    def test_a_status_without_a_time_is_dead(self):
+        self.assertFalse(relay.is_alive({"state": "running"}, now=1000))
+        self.assertFalse(relay.is_alive({"state": "running", "at": True}, now=1000))
+
+    @unittest.skipIf(os.name == "nt", "the process is not checked on Windows: the age is all there is")
+    def test_a_process_that_is_gone_is_dead(self):
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        child.wait()
+        self.assertFalse(relay.is_alive({"state": "running", "at": time.time(), "pid": child.pid}))
+        self.assertTrue(relay.is_alive({"state": "running", "at": time.time(), "pid": os.getpid()}))
+
+
+class RedactionTests(unittest.TestCase):
+    """The stream key travels in the RTMP address: nothing written from the relay keeps it."""
+
+    def test_an_rtmp_address_loses_its_key(self):
+        self.assertNotIn("SEGREDO", relay.redact("to 'rtmp://live:1935/live/PB?key=SEGREDO' failed"))
+
+    def test_a_status_error_is_written_without_the_key(self):
+        folder = Path(tempfile.mkdtemp(prefix="akon-status-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        relay.write_status(folder, "failed", error="Error opening rtmp://live:1935/live/PB?key=SEGREDO")
+        self.assertNotIn("SEGREDO", (folder / relay.STATUS).read_text(encoding="utf-8"))
+
+    def test_ffmpeg_words_reach_the_log_without_the_key(self):
+        source = io.BytesIO(b"Output #0 to 'rtmp://live:1935/live/PB?key=SEGREDO'\nframe=1\n")
+        sink = io.BytesIO()
+        relay._copy_redacted(source, sink)
+        written = sink.getvalue().decode("utf-8")
+        self.assertNotIn("SEGREDO", written)
+        self.assertIn("frame=1", written)
+
+
+class StartErrorTests(unittest.TestCase):
+    def test_a_failed_start_names_no_command_and_so_no_key(self):
+        folder = Path(tempfile.mkdtemp(prefix="akon-start-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        target = "rtmp://live:1935/live/PB?key=SEGREDO"
+        error = subprocess.CalledProcessError(1, ["python", "-m", "apps.live.relay", "--target", target])
+        with mock.patch.object(relay.subprocess, "run", side_effect=error):
+            with self.assertRaises(relay.RelayStartError) as caught:
+                relay.start(folder, target, cwd=folder)
+        self.assertNotIn("SEGREDO", str(caught.exception))
+        self.assertIsNone(caught.exception.__cause__)
+        self.assertTrue(caught.exception.__suppress_context__)
+
+
+class HeartbeatTests(unittest.TestCase):
+    """A relay that takes a chunk every 14 seconds is alive all the while, and its
+    status never grows older than the folga. The real ratios, scaled down: the
+    folga of 60 s is 3 s here, the 14 s pace is 0.7 s, the 10 s heartbeat is 0.5 s."""
+
+    class Pipe:
+        def write(self, data):
+            pass
+
+        def flush(self):
+            pass
+
+        def close(self):
+            pass
+
+    class Err:
+        def readline(self, *args):
+            return b""
+
+    class Proc:
+        def __init__(self):
+            self.stdin = HeartbeatTests.Pipe()
+            self.stderr = HeartbeatTests.Err()
+            self.pid = 1
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    def test_a_live_relay_never_looks_dead_at_a_slow_pace(self):
+        folder = Path(tempfile.mkdtemp(prefix="akon-heartbeat-"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        pace, count = 0.7, 8
+
+        def feed():
+            for seq in range(count):
+                time.sleep(pace)
+                part = folder / f"{seq:08d}.part"
+                part.write_bytes(b"x" * 1000)
+                part.replace(folder / f"{seq:08d}.chunk")
+
+        def which(name):
+            return "ffmpeg" if name == "ffmpeg" else None
+
+        worst, dead_while_running = 0.0, []
+        with mock.patch.object(relay, "STALE_SECONDS", 3.0), mock.patch.object(relay, "HEARTBEAT_SECONDS", 0.5), \
+                mock.patch.object(relay, "IDLE_SECONDS", 1.5), mock.patch.object(relay, "FIRST_CHUNK_SECONDS", 3.0), \
+                mock.patch.object(relay.shutil, "which", side_effect=which), \
+                mock.patch.object(relay.subprocess, "Popen", return_value=self.Proc()):
+            runner = threading.Thread(target=relay.run, args=(folder, "rtmp://x/live/K"), daemon=True)
+            runner.start()
+            threading.Thread(target=feed, daemon=True).start()
+            while runner.is_alive():
+                status = relay.read_status(folder)
+                if status.get("state") == "running" and status.get("at"):
+                    age = time.time() - status["at"]
+                    worst = max(worst, age)
+                    if not relay.is_alive(status):
+                        dead_while_running.append(round(age, 2))
+                time.sleep(0.02)
+            runner.join(5)
+        self.assertEqual(dead_while_running, [], "a live relay was taken for dead")
+        self.assertLess(worst, 3.0, "the status grew older than the folga")

@@ -12,6 +12,10 @@ integration's page in the studio). Header and claims:
       "email": "ana@escola.com.br",         # optional, for the admins' reference
       "picture": "https://.../ana.jpg",     # optional, https only
       "moderator": true,                    # optional: may hide chat messages
+      "broadcast": true,                    # optional: the session this token opens may transmit the
+                                            # live of this token from the school's page, until exp
+                                            # (a live's token, minutes only; the right stays in that
+                                            # session: docs/contrato-escola.md, section 6)
       "groups": ["turma-a"],                # optional: the person's classes;
                                             # ["*"] is every class (teachers)
       "ctx": "aula.Ab3dEf-_0123456789xyzQ", # optional: the lesson the person is in, for a
@@ -36,6 +40,7 @@ import math
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 from django.utils.translation import gettext as _
@@ -51,6 +56,10 @@ LEEWAY = 120
 MAX_TOKEN_LENGTH = 8192
 #: Longest an API token (the site's server talking to QQplay) may be valid for.
 API_LIFETIME = 3600
+#: Longest a token with the ``broadcast`` claim may be valid for: the right to
+#: transmit lasts exactly as long as the token does, and the school signs those
+#: for minutes (contract, section 6).
+BROADCAST_LIFETIME = 600
 #: What a lesson's id (the ``ctx`` claim) may look like: the school's own
 #: ``aula.`` plus 22 base64url characters is 27 of them.
 CONTEXT_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
@@ -84,6 +93,9 @@ class Person:
     context: str = ""
     #: What the player offers the person: the ``player`` claim (FULL_PLAYER when absent).
     player: dict = field(default_factory=lambda: dict(FULL_PLAYER))
+    #: Until when the person may transmit the live of this token: the token's
+    #: expiry when it carries ``broadcast: true``, None otherwise.
+    broadcast_until: datetime | None = None
 
 
 def _b64decode(part: str) -> bytes:
@@ -217,6 +229,17 @@ def verify(token: str, now: float | None = None) -> Person:
     elif not isinstance(context, str) or not CONTEXT_RE.fullmatch(context):
         raise TokenError(_("The token's context (ctx) is not valid."), integration)
     player = _player_options(claims.get("player"), integration)
+    broadcast = claims.get("broadcast", False)
+    if not isinstance(broadcast, bool):
+        raise TokenError(_("The token's broadcast claim must be true or false."), integration)
+    broadcast_until = None
+    if broadcast:
+        # The right to transmit ends with the token, and the token is short.
+        if claims["exp"] > now + BROADCAST_LIFETIME + LEEWAY:
+            raise TokenError(
+                _("The token's broadcast right is valid for too long: at most ten minutes."), integration
+            )
+        broadcast_until = datetime.fromtimestamp(claims["exp"], tz=timezone.utc)
     return Person(
         integration=integration,
         external_id=subject,
@@ -228,4 +251,5 @@ def verify(token: str, now: float | None = None) -> Person:
         secret_version=claims["_secret_version"],
         context=context,
         player=player,
+        broadcast_until=broadcast_until,
     )
