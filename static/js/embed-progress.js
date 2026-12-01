@@ -120,6 +120,8 @@
 
     function show(state) {
       if (!state || typeof state.seconds !== "number") return;
+      // The furthest point played in this lesson, for a player kept from passing it (see player.js).
+      if (options.onState) options.onState(state);
       duration = Number(state.duration) || duration;
       // Where these go is the caller's to say (options.tell): the page that
       // signed the person in, when it is known (embed-comments.js, tellHost).

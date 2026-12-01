@@ -102,7 +102,10 @@ def info(request, uid: str):
 
 
 def _watched(row, media: Media, **more) -> dict:
-    return {**watching.as_data(row, media), "complete_at": watching.COMPLETE_PERCENT, **more}
+    # "reached": the furthest point played in this lesson (progress.reached), which the
+    # player keeps a person from passing when the school's claim says "seek": false.
+    return {**watching.as_data(row, media), "complete_at": watching.COMPLETE_PERCENT,
+            "reached": watching.reached(row), **more}
 
 
 def progress(request, uid: str):

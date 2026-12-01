@@ -305,7 +305,7 @@
 
   // The school's choice for the player (the state's "player", apps.live): the
   // attributes a player is built with, and the restriction of one already built.
-  var OFFER_NAMES = ["speed", "stats", "captions", "quality", "pip", "fullscreen"];
+  var OFFER_NAMES = ["speed", "stats", "captions", "quality", "pip", "fullscreen", "seek"];
 
   function offerTo(box, offer) {
     if (!offer) return;

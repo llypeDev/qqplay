@@ -22,7 +22,7 @@ integration's page in the studio). Header and claims:
                                             # lesson's video (docs/contrato-escola.md, section 6);
                                             # letters, digits, ".", "_", "-", at most 64
       "player": {"speed": false},           # optional: what the player offers (speed, stats,
-                                            # captions, quality, pip, fullscreen); absent: everything
+                                            # captions, quality, pip, fullscreen, seek); absent: everything
       "iat": 1767225600,
       "exp": 1767226200                     # required, at most a day ahead
     }
@@ -65,7 +65,7 @@ BROADCAST_LIFETIME = 600
 CONTEXT_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 #: What the school may switch off in its player (contract, section 6), and
 #: everything offered when the claim leaves them out.
-PLAYER_OPTIONS = ("speed", "stats", "captions", "quality", "pip", "fullscreen")
+PLAYER_OPTIONS = ("speed", "stats", "captions", "quality", "pip", "fullscreen", "seek")
 FULL_PLAYER = {key: True for key in PLAYER_OPTIONS}
 
 
