@@ -283,15 +283,14 @@ async function main() {
   await bare.goto(`${BASE}/embed/${uid}/?title=0`);
   await bare.waitForFunction(() => window.AkonPlayer?.players[0]?.levels().length > 1
     && window.AkonPlayer.players[0].trackList.length > 0);
+  // A settings button that is hidden means the school took everything off: no item.
   const offered = async () => {
-    await bare.locator(".pl-gear").first().click();
+    const result = { speed: false, stats: false, captions: false, quality: false };
+    const gear = bare.locator(".pl-gear").first();
+    if (!(await gear.isVisible())) return result;
+    await gear.click();
     const count = (name) => bare.locator(`.pl-menu [data-option="${name}"]`).count();
-    const result = {
-      speed: (await count("speed")) > 0,
-      stats: (await count("stats")) > 0,
-      captions: (await count("captions")) > 0,
-      quality: (await count("quality")) > 0,
-    };
+    for (const name of Object.keys(result)) result[name] = (await count(name)) > 0;
     await bare.keyboard.press("Escape");
     return result;
   };

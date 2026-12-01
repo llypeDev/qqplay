@@ -47,6 +47,19 @@ writeFileSync(join(work, "hls", "master.m3u8"), "#EXTM3U\n" +
   "#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=640x360\nhi/index.m3u8\n" +
   "#EXT-X-STREAM-INF:BANDWIDTH=200000,RESOLUTION=320x180\nlo/index.m3u8\n");
 
+// The same renditions as a live stream: the playlists have no end list, so the
+// player takes them as live without any attribute saying so.
+mkdirSync(join(work, "hls", "live"), { recursive: true });
+for (const name of ["hi", "lo"]) {
+  const vod = readFileSync(join(work, "hls", name, "index.m3u8"), "utf8");
+  const live = vod.replace("#EXT-X-ENDLIST\n", "").split("\n")
+    .map((line) => (line && !line.startsWith("#") ? `../${name}/${line}` : line)).join("\n");
+  writeFileSync(join(work, "hls", "live", `${name}.m3u8`), live);
+}
+writeFileSync(join(work, "hls", "live", "master.m3u8"), "#EXTM3U\n" +
+  "#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=640x360\nhi.m3u8\n" +
+  "#EXT-X-STREAM-INF:BANDWIDTH=200000,RESOLUTION=320x180\nlo.m3u8\n");
+
 /* The page: one player, its options as the school sets them ("0" takes one off),
    a caption track when asked for, and the HLS master when hls=1. */
 function page(query) {
@@ -54,7 +67,7 @@ function page(query) {
   const track = query.get("track") === "1"
     ? '<track kind="captions" src="/media/cues.vtt" srclang="pt" label="Português" default>' : "";
   const hls = query.get("hls") === "1";
-  const source = hls ? 'data-hls="/media/hls/master.m3u8"' : "";
+  const source = hls ? `data-hls="/media/hls/${query.get("live") === "1" ? "live/" : ""}master.m3u8"` : "";
   return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
 <link rel="stylesheet" href="/static/css/player.css"></head>
 <body style="margin:0;background:#000">
@@ -103,6 +116,8 @@ async function open(query) {
 }
 
 const gearShown = (page) => page.locator(".pl-gear").isVisible();
+// Whether an element reaches the state within a few seconds (a change the player makes on its own).
+const settles = (locator, state) => locator.waitFor({ state, timeout: 10000 }).then(() => true, () => false);
 
 const scenes = [
   {
@@ -143,6 +158,21 @@ const scenes = [
     shown: false,
     waitForLevels: true,
   },
+  {
+    // The only thing the school left on is speed, and the stream is live: speed is
+    // not offered in a live, so the button stays hidden before and after playing.
+    name: "live pela playlist (sem data-live), só velocidade ligada: o botão fica oculto",
+    query: { speed: "1", stats: "0", quality: "0", captions: "0", hls: "1", live: "1" },
+    shown: false,
+    waitForLive: true,
+    playAfter: true,
+  },
+  {
+    name: "VOD, só velocidade ligada: o botão aparece",
+    query: { speed: "1", stats: "0", quality: "0", captions: "0", hls: "1" },
+    shown: true,
+    waitForLevels: true,
+  },
 ];
 
 try {
@@ -152,7 +182,19 @@ try {
     if (scene.waitForLevels) {
       await page.waitForFunction(() => window.AkonPlayer.players[0].levels().length > 1, null, { timeout: 30000 });
     }
+    if (scene.waitForLive) {
+      await page.waitForFunction(() => {
+        const player = window.AkonPlayer.players[0];
+        return player.levels().length > 1 && player.live === true;
+      }, null, { timeout: 30000 });
+    }
     check((await gearShown(page)) === scene.shown, `botão de configurações ${scene.shown ? "visível" : "oculto"}`);
+    if (scene.playAfter) {
+      await page.evaluate(() => document.querySelector("video").play());
+      await page.waitForFunction(() => document.querySelector("video").currentTime > 0.5, null, { timeout: 30000 });
+      check(await page.evaluate(() => window.AkonPlayer.players[0].live === true), "a live continua detectada ao tocar");
+      check((await gearShown(page)) === scene.shown, "ao tocar, o botão continua oculto");
+    }
     if (scene.shown) {
       // Open it: the menu must have an item, never be empty.
       await page.locator(".pl-gear").click();
@@ -173,6 +215,24 @@ try {
   check(!(await gearShown(page)), "sem nenhuma opção: o botão some");
   check(problems.length === 0, "sem erro de JavaScript");
   await page.close();
+
+  console.log("\n[a legenda chega depois da montagem, e depois sai]");
+  const late = await open({ speed: "0", stats: "0", quality: "0", captions: "1", track: "0" });
+  check(!(await gearShown(late.page)), "sem trilha no início: botão oculto");
+  await late.page.evaluate(() => {
+    const track = document.createElement("track");
+    track.kind = "captions";
+    track.src = "/media/cues.vtt";
+    track.srclang = "pt";
+    track.label = "Português";
+    track.default = true;
+    document.querySelector("video").appendChild(track);
+  });
+  check(await settles(late.page.locator(".pl-gear"), "visible"), "a trilha chegou: o botão aparece");
+  await late.page.evaluate(() => document.querySelector("video track").remove());
+  check(await settles(late.page.locator(".pl-gear"), "hidden"), "a trilha saiu: o botão some de novo");
+  check(late.problems.length === 0, "sem erro de JavaScript");
+  await late.page.close();
 } finally {
   await browser.close();
 }
