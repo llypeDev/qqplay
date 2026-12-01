@@ -441,6 +441,7 @@
     this.bindMedia();
     this.bindSurface();
     this.setupTracks();
+    this.syncGear();
     this.observeSize();
     video.hidden = false;
     var pendingSource = this.attachSource();
@@ -836,6 +837,7 @@
     hls.on(Hls.Events.MANIFEST_PARSED, function () {
       self.liveConnected();
       self.renderBadge();
+      self.syncGear();
       if (self.menuOpen) self.renderMenu(self.menu.getAttribute("data-page") || "main");
     });
     hls.on(Hls.Events.LEVEL_SWITCHED, function (_event, data) {
@@ -965,6 +967,7 @@
     this.renderTime();
     this.renderBuffered();
     if (this.menuOpen) this.renderMenu(this.menu.getAttribute("data-page") || "main");
+    this.syncGear();
   };
 
   /* The stretch of time the seek bar covers: the whole file, or for a live
@@ -1487,6 +1490,36 @@
     return !!this.opts.allowSpeed && !this.live;
   };
 
+  // What the settings menu offers, one answer for the menu and for its button: the
+  // gear is shown only while there is something behind it (see syncGear).
+  Player.prototype.offersSpeed = function () {
+    return this.canSpeed();
+  };
+  Player.prototype.offersQuality = function () {
+    return this.levels().length > 1 && !!this.opts.allowQuality;
+  };
+  Player.prototype.offersCaptions = function () {
+    return this.trackList.length > 0 && !!this.opts.allowCaptions;
+  };
+  Player.prototype.offersStats = function () {
+    return !!this.opts.allowStats;
+  };
+  Player.prototype.settingsOffered = function () {
+    return this.offersSpeed() || this.offersQuality() || this.offersCaptions() || this.offersStats();
+  };
+
+  // The gear is shown only while the menu has an item; a menu that loses its last
+  // item closes, so no empty menu is ever reachable by keyboard or by a screen reader.
+  Player.prototype.syncGear = function () {
+    if (!this.gearBtn) return;
+    var show = this.settingsOffered();
+    this.gearBtn.hidden = !show;
+    if (!show && this.menuOpen) {
+      this.menuByKeyboard = false;
+      this.closeMenu();
+    }
+  };
+
   Player.prototype.applyRate = function () {
     if (!this.canSpeed()) this.rate = 1;
     if (!this.rate) return;
@@ -1525,6 +1558,7 @@
     if (!this.canSpeed() && this.menu && this.menu.getAttribute("data-page") === "speed") {
       this.renderMenu("main");
     }
+    this.syncGear();
   };
 
   Player.prototype.stepRate = function (direction) {
@@ -1892,6 +1926,7 @@
       }
       if (self.ccBtn) self.ccBtn.hidden = self.trackList.length === 0 || !self.opts.allowCaptions;
       if (self.activeTrack && self.trackList.indexOf(self.activeTrack) < 0) self.activeTrack = null;
+      self.syncGear();
     };
     collect();
 
@@ -2208,7 +2243,7 @@
     } else {
       // A live stream cannot be played faster than it happens; a school may
       // keep the speed menu off its frame.
-      if (!this.live && this.opts.allowSpeed) {
+      if (this.offersSpeed()) {
         menu.appendChild(self.menuItem({
           option: "speed",
           icon: "speed",
@@ -2219,7 +2254,7 @@
           },
         }));
       }
-      if (this.levels().length > 1 && this.opts.allowQuality) {
+      if (this.offersQuality()) {
         menu.appendChild(self.menuItem({
           option: "quality",
           icon: "quality",
@@ -2230,7 +2265,7 @@
           },
         }));
       }
-      if (this.trackList.length && this.opts.allowCaptions) {
+      if (this.offersCaptions()) {
         menu.appendChild(self.menuItem({
           option: "captions",
           icon: "cc",
@@ -2241,7 +2276,7 @@
           },
         }));
       }
-      if (this.opts.allowStats) menu.appendChild(self.menuItem({
+      if (this.offersStats()) menu.appendChild(self.menuItem({
         option: "stats",
         icon: "stats",
         // Translators: technical overlay with stream statistics (resolution, bitrate, buffer…).
