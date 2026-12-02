@@ -148,6 +148,7 @@
     ["speed", "stats", "captions", "quality", "pip", "fullscreen", "seek"].forEach(function (name) {
       if (info.player && info.player[name] === false) box.setAttribute("data-" + name, "0");
     });
+    if (info.vp9) box.setAttribute("data-vp9", info.vp9);
     if (info.hls) box.setAttribute("data-hls", info.hls);
     if (info.src) box.setAttribute("data-src", info.src);
     if (info.poster) box.setAttribute("data-poster", info.poster);

@@ -4,6 +4,8 @@
  * JavaScript the browser's own controls stay in place. With it, the element
  * gets an adaptive streaming engine and a custom control surface:
  *
+ *   - Desktop Firefox on Linux prefers a published VP9 WebM for uploaded video.
+ *     Missing or unplayable VP9 uses the usual source chain.
  *   - Apple devices play HLS natively; everything else uses the vendored
  *     hls.js; the progressive file is the last resort, and also what a stream
  *     falls back to when HLS fails mid-flight.
@@ -351,6 +353,7 @@
     return {
       src: d.src || video.getAttribute("src") || video.currentSrc || "",
       hls: d.hls || "",
+      vp9: d.vp9 || "",
       kind: d.kind === "audio" ? "audio" : "video",
       title: d.title || "",
       poster: d.poster || video.getAttribute("poster") || "",
@@ -776,15 +779,21 @@
     var canNative = o.hls && video.canPlayType("application/vnd.apple.mpegurl") !== "";
     var preferNative = canNative && /Apple/i.test(navigator.vendor || "");
 
+    var preferVp9 = o.vp9 && !o.live && /Linux/.test(navigator.platform) &&
+      /Firefox\//.test(navigator.userAgent) && !/Android/.test(navigator.userAgent) &&
+      video.canPlayType('video/webm; codecs="vp9,opus"');
+
     function selectSource() {
       if (self.destroyed) return;
       var Hls = window.Hls;
-      if (o.hls && !preferNative && Hls && typeof Hls.isSupported === "function" && Hls.isSupported()) {
+      if (preferVp9) {
+        self.engine = "vp9";
+        video.src = o.vp9;
+      } else if (o.hls && !preferNative && Hls && typeof Hls.isSupported === "function" && Hls.isSupported()) {
         self.engine = "hls.js";
         self.startHls();
         return;
-      }
-      if (canNative) {
+      } else if (canNative) {
         self.engine = "native";
         video.src = o.hls;
       } else if (o.src && !video.getAttribute("src") && !video.querySelector("source")) {
@@ -797,7 +806,7 @@
       });
     }
 
-    if (o.hls && !preferNative && !window.Hls && hlsLibraryUrl &&
+    if (!preferVp9 && o.hls && !preferNative && !window.Hls && hlsLibraryUrl &&
         (window.MediaSource || window.ManagedMediaSource || window.WebKitMediaSource)) {
       return loadHlsLibrary().then(selectSource);
     }
@@ -1200,6 +1209,19 @@
       dispatch(root, "player:ended", { player: self });
     });
     on(video, "error", function () {
+      if (self.engine === "vp9") {
+        self.opts.vp9 = ""; // Retry the ordinary source chain only once.
+        self.opts.start = video.currentTime || self.opts.start;
+        self.playOnAttach = !video.paused || self.playOnAttach || (self.opts.autoplay && self.playOnAttach !== false);
+        self.engine = "progressive";
+        video.removeAttribute("src");
+        self.waitingForSource = true;
+        Promise.resolve(self.attachSource()).then(function () {
+          self.waitingForSource = false;
+          if (!self.destroyed && self.playOnAttach) self.play();
+        });
+        return;
+      }
       if (self.engine === "hls.js") return; // hls.js reports and falls back by itself
       if (self.live) {
         self.retryLive();
@@ -1353,6 +1375,7 @@
   // ------------------------------------------------------------ playback
 
   Player.prototype.play = function () {
+    if (this.engine === "vp9") this.playOnAttach = true;
     if (this.waitingForSource) {
       this.playOnAttach = true;
       return;
@@ -2451,6 +2474,8 @@
     if (this.engine === "native") {
       // Translators: stats overlay, Engine row: the browser plays HLS by itself.
       engine = gettext("HLS · native");
+    } else if (this.engine === "vp9") {
+      engine = "WebM · VP9";
     } else if (this.engine !== "hls.js") {
       // Translators: stats overlay, Engine row: the original file, downloaded progressively.
       engine = gettext("Progressive");

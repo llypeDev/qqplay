@@ -83,6 +83,7 @@ def play_info(media: Media) -> dict:
     return {
         "title": media.title,
         "kind": media.kind,
+        "vp9": media.vp9_url,
         "hls": media.hls_url or "",
         "src": media.file_url if media.file else "",
         "poster": media.poster_url if media.poster else "",

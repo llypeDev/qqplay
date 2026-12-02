@@ -83,6 +83,10 @@ class VideoPipelineTests(TestCase):
         self.assertTrue(media.poster.name.endswith("poster.jpg"))
         self.assertTrue(Path(media.poster.path).exists())
 
+        webm = (self.root / media.hls_playlist).with_name(Media.VP9_FILENAME)
+        self.assertEqual(pipeline.probe(webm).codec, "vp9")
+        self.assertTrue(media.vp9_url.endswith(".webm"))
+
         master = Path(self.root, media.hls_playlist)
         self.assertEqual(master.name, "master.m3u8")
         self.assertTrue(master.exists())
@@ -100,6 +104,18 @@ class VideoPipelineTests(TestCase):
             self.assertTrue(playlist.exists(), f"missing variant {relative}")
             segments = list(playlist.parent.glob("seg_*.ts"))
             self.assertTrue(segments, f"no segments for {relative}")
+
+    def test_vp9_error_publishes_hls_and_keeps_upload(self):
+        source = make_clip(self.root / "source.mp4", seconds=1, size="160x90")
+        original = source.read_bytes()
+        payload = self._upload("small.mp4", original, "video/mp4")
+        media = Media.objects.get(uid=payload["uid"])
+        with unittest.mock.patch.object(pipeline, "to_vp9", side_effect=pipeline.PipelineError("encoder failed")):
+            self.assertEqual(process_media(str(media.pk)), "ready")
+        media.refresh_from_db()
+        self.assertEqual(media.vp9_url, "")
+        self.assertTrue((self.root / media.hls_playlist).is_file())
+        self.assertEqual(Path(media.file.path).read_bytes(), original)
 
     def test_corrupt_video_ends_in_failed_state_not_processing(self):
         payload = self._upload("broken.mp4", b"not a video at all" * 100, "video/mp4")
@@ -311,7 +327,8 @@ class LadderCommandTests(TestCase):
         self.assertEqual(command.count("-crf"), 2)
         self.assertIn("expr:gte(t,n_forced*6)", command)
         playlists = [arg for arg in command if arg.endswith("index.m3u8")]
-        self.assertEqual(playlists, ["/out/1080p/index.m3u8", "/out/720p/index.m3u8", "/out/480p/index.m3u8"])
+        self.assertEqual([Path(name).as_posix() for name in playlists],
+                         ["/out/1080p/index.m3u8", "/out/720p/index.m3u8", "/out/480p/index.m3u8"])
 
     def test_a_single_encoded_rung_needs_no_split(self):
         graph = self.command([pipeline.Rung(360, 800)])

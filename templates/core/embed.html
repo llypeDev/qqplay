@@ -131,6 +131,7 @@
           {% if show_title %}<div class="embed-title">{{ media.title }}</div>{% endif %}
           <div class="player" data-player data-embed="1"
                data-src="{{ media.file_url }}"
+               data-vp9="{{ media.vp9_url }}"
                {% if media.hls_url %}data-hls="{{ media.hls_url }}"{% endif %}
                data-kind="{{ media.kind }}"
                {% if show_title %}data-title="{{ media.title }}"{% endif %}

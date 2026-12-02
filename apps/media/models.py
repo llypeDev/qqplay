@@ -4,6 +4,7 @@ The schema is the contract that survives every rewrite, so it is kept explicit
 and documented: a media item owns its renditions, its subtitles, its chapters
 and its comments.
 """
+import posixpath
 import secrets
 import uuid
 
@@ -61,6 +62,8 @@ class Category(models.Model):
 
 
 class Media(models.Model):
+    VP9_FILENAME = "video-vp9.webm"
+
     class Kind(models.TextChoices):
         VIDEO = "video", _("Video")
         AUDIO = "audio", _("Audio")
@@ -182,6 +185,13 @@ class Media(models.Model):
     @property
     def poster_url(self) -> str:
         return self._file_url(self.poster.name if self.poster else "")
+
+    @property
+    def vp9_url(self) -> str:
+        if not self.hls_playlist:
+            return ""
+        name = posixpath.join(posixpath.dirname(self.hls_playlist), self.VP9_FILENAME)
+        return self._file_url(name) if self.file.storage.exists(name) else ""
 
     @property
     def hls_url(self) -> str:

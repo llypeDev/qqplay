@@ -229,7 +229,8 @@ class VideoCommentTests(IntegrationTestCase):
     def setUp(self):
         super().setUp()
         self.media = Media.objects.create(owner=self.owner, title="Revisão", state=Media.State.READY,
-                                          visibility=Media.Visibility.PRIVATE, file="media/x/revisao.mp4")
+                                          visibility=Media.Visibility.PRIVATE, file="media/x/revisao.mp4",
+                                          hls_playlist="media/x/hls/master.m3u8")
 
     def call(self, name, *args, session=None, method="get", data=None):
         url = reverse(f"integrations:{name}", args=[self.media.uid, *args])
@@ -244,10 +245,14 @@ class VideoCommentTests(IntegrationTestCase):
                                {"school": self.integration.key, "layout": "both"})
         html = page.content.decode()
         self.assertIn("data-awaiting", html)
+        self.assertNotIn("video-vp9.webm", html)
         self.assertNotIn("revisao.mp4", html)  # no address before the person signs in
         self.assertEqual(self.call("media_info").status_code, 404)
-        info = self.call("media_info", session=self.session()).json()
+        with mock.patch.object(self.media.file.storage, "exists", return_value=True):
+            info = self.call("media_info", session=self.session()).json()
         self.assertTrue(info["src"].endswith("revisao.mp4"))
+        self.assertIn("/s/", info["vp9"])  # Private rendition uses the signed media route.
+        self.assertTrue(info["vp9"].endswith("/media/x/hls/video-vp9.webm"))
         # Another creator's site gets nothing.
         theirs = Integration.objects.create(owner=make_user("x@example.com"), name="Outra", origins=SITE)
         self.assertEqual(self.client.get(reverse("core:embed", args=[self.media.uid]),
