@@ -72,6 +72,7 @@
     {% else %}
       <div class="player" data-player
            data-src="{{ media.file_url }}"
+           data-vp9="{{ media.vp9_url }}"
            {% if media.hls_url %}data-hls="{{ media.hls_url }}"{% endif %}
            data-kind="{{ media.kind }}"
            data-title="{{ media.title }}"

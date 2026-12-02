@@ -170,6 +170,11 @@ def _run(media: Media) -> None:
         reuse_audio=hasattr(media, "live_source"),
     )
     media.hls_playlist = _relative(master)
+    if not hasattr(media, "live_source"):
+        try:
+            pipeline.to_vp9(source, master.with_name(Media.VP9_FILENAME), timeout=encode_timeout(info.duration))
+        except (pipeline.PipelineError, OSError) as exc:
+            logger.warning("media %s: VP9 unavailable, keeping HLS: %s", media.uid, exc)
 
     try:
         board = folder / "storyboard.jpg"

@@ -10,6 +10,7 @@ import math
 import re
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -411,6 +412,28 @@ def measured_bandwidth(variant_dir: str | Path) -> tuple[int, int]:
     if not total_seconds:
         return 0, 0
     return math.ceil(peak), math.ceil(total_bits / total_seconds)
+
+
+def to_vp9(source: Path, target: Path, timeout: int) -> Path:
+    """Publish a complete progressive rendition, keeping the original untouched."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+        output = Path(staging) / "video.webm"
+        try:
+            result = subprocess.run(
+                [_binary("ffmpeg"), "-nostdin", "-v", "error", "-i", str(source),
+                 "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
+                 "-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-crf", "32", "-b:v", "0",
+                 "-deadline", "good", "-cpu-used", "4", "-row-mt", "1", "-threads", "2",
+                 "-c:a", "libopus", "-ac", "2", "-b:a", "96k", str(output)],
+                capture_output=True, timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise PipelineError("VP9 encoding timed out") from exc
+        if result.returncode:
+            raise PipelineError(result.stderr.decode(errors="replace")[-300:])
+        output.replace(target)
+    return target
 
 
 def to_hls(

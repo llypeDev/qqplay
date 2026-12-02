@@ -198,3 +198,9 @@ qualquer pessoa com a URL baixava o original, o HLS inteiro e o pôster.
 Este repositório não contém código de nenhum sistema anterior, e a licença dele
 diz isso com precisão. Se isso mudar algum dia — um arquivo copiado de outro
 lugar —, a licença tem que mudar junto, no mesmo commit.
+
+## WebM com VP9 nas videoaulas
+
+O worker de mídia gera HLS e uma cópia progressiva WebM com VP9 para cada novo upload de vídeo, incluindo os arquivos enviados pela Escola. O FFmpeg precisa dos encoders libvpx-vp9 e libopus. A conversão usa qualidade constante (CRF 32), mantém a cadência da fonte e, quando há áudio, gera Opus estéreo a 96 kbit/s. O original permanece disponível. A tarefa publica o WebM somente após concluir o arquivo. Falha nessa etapa é registrada no log do worker e permite publicar a aula com o HLS já preparado.
+
+Atualizar o worker, o servidor web e os arquivos estáticos do player. O worker publica o arquivo `video-vp9.webm` junto à playlist HLS no volume de mídia compartilhado. As aulas existentes continuam com as fontes já disponíveis. Um novo processamento gera a cópia VP9. O Firefox desktop no Linux tenta a cópia VP9 quando reconhece o formato. Um erro na reprodução aciona a seleção anterior de HLS e arquivo original. Os demais navegadores e as transmissões ao vivo mantêm a seleção anterior.

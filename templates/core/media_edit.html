@@ -119,6 +119,7 @@
           <div class="panel-head"><h2><span class="panel-title-icon">{% icon "monitor-play" %}</span>{% translate "Preview" %}</h2></div>
           <div class="player stage" data-player
                data-src="{{ media.file_url }}"
+               data-vp9="{{ media.vp9_url }}"
                {% if media.hls_url %}data-hls="{{ media.hls_url }}"{% endif %}
                data-kind="{{ media.kind }}"
                {% if media.poster %}data-poster="{{ media.poster_url }}"{% endif %}>

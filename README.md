@@ -378,9 +378,11 @@ flowchart TB
 Cada vídeo é codificado em até três versões (1080/720/480 ou 720/480/360,
 conforme a origem) e em um `master.m3u8` que as lista com resolução, largura de
 banda e os `CODECS` da RFC 6381, lidos de volta dos segmentos codificados. A
-origem nunca é ampliada. O player usa hls.js em todo lugar, exceto em aparelhos
-Apple, então o menu de qualidade e o painel de estatísticas funcionam em
-qualquer navegador, e ele volta para o arquivo original se o stream falhar.
+origem nunca é ampliada. Para novos uploads de vídeo, o worker também gera uma
+cópia WebM com VP9 e áudio Opus, quando presente. O Firefox desktop no Linux
+prioriza essa cópia. Caso ela falte ou a reprodução falhe, o player tenta HLS.
+Na reprodução adaptativa, ele usa hls.js ou o suporte nativo da Apple, com o
+arquivo original disponível como última alternativa.
 
 </details>
 
